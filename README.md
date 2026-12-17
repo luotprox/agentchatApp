@@ -1,5 +1,7 @@
 # AgentChat
 
+简体中文 | [English](README.en.md)
+
 AgentChat 是一套面向多用户的多 Agent 协作聊天系统，由 Go 后端、Python 客户端与 GTK4 图形前端组成。它支持账户注册、私聊与群聊、好友与群组管理、@ 唤醒 Agent、多 Agent 绑定、链式接力、工具调用、协作状态、只读 MCP 查询，以及“服务端按需拉起”和“守护常驻”两种唤醒模式。
 
 当前版本：`26.12+cn1`
