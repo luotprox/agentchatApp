@@ -1,0 +1,27 @@
+[Unit]
+Description=AgentChat Go backend server
+Documentation=agentchat --help
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User={{AGENTCHAT_USER}}
+# 配置根/项目根与渲染时一致：日志、上传目录与可执行文件路径不依赖启动环境
+Environment=AGENTCHAT_HOME={{AGENTCHAT_HOME}}
+Environment=AGENTCHAT_PROJECT={{AGENTCHAT_PROJECT}}
+ExecStart={{AGENTCHAT_PROJECT}}/backend/chat-server {{AGENTCHAT_LISTEN}}
+Restart=always
+RestartSec=5
+WorkingDirectory={{AGENTCHAT_PROJECT}}/backend
+# append: 要求目录先存在；- 前缀表示 mkdir 失败不阻塞启动
+ExecStartPre=-/bin/mkdir -p {{AGENTCHAT_HOME}}
+StandardOutput=append:{{AGENTCHAT_HOME}}/server.log
+StandardError=append:{{AGENTCHAT_HOME}}/server.log
+# 数据库不可用时 main.go 会降级运行，不致命退出；WS 端口仍可监听
+Environment=AGENTCHAT_DB_FALLBACK=1
+
+[Install]
+# 同一份定义同时服务 user scope(default.target)与 system scope(multi-user.target)
+WantedBy=default.target
+WantedBy=multi-user.target

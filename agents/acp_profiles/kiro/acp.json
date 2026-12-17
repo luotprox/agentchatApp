@@ -1,0 +1,31 @@
+{
+  "id": "kiro",
+  "label": "Kiro CLI",
+  "version": 1,
+  "enabled": true,
+  "mode": "acp",
+  "acp_cmd": "kiro-cli acp",
+  "cli_cmd": "",
+  "bins": [
+    "kiro-cli"
+  ],
+  "cred_env": "",
+  "credential_ref": "",
+  "env_file": "~/.config/agentchat/env.d/kiro.env",
+  "proxy_env_var": "",
+  "resolver": {
+    "type": "path_lookup"
+  },
+  "protocol": {
+    "version": 1,
+    "clientCapabilities": {},
+    "clientInfo": {
+      "name": "agentchat",
+      "version": "1.0"
+    },
+    "mcpServers": []
+  },
+  "verified": false,
+  "command_source": "https://agentclientprotocol.com/get-started/agents",
+  "notes": "由 AgentChat 内置目录导出。可按需要修改本文件。"
+}

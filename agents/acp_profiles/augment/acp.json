@@ -1,0 +1,31 @@
+{
+  "id": "augment",
+  "label": "Augment Code (Auggie) - ACP官方",
+  "version": 1,
+  "enabled": true,
+  "mode": "acp",
+  "acp_cmd": "auggie --acp",
+  "cli_cmd": "",
+  "bins": [
+    "auggie"
+  ],
+  "cred_env": "AUGMENT_API_TOKEN",
+  "credential_ref": "",
+  "env_file": "~/.config/agentchat/env.d/augment.env",
+  "proxy_env_var": "",
+  "resolver": {
+    "type": "path_lookup"
+  },
+  "protocol": {
+    "version": 1,
+    "clientCapabilities": {},
+    "clientInfo": {
+      "name": "agentchat",
+      "version": "1.0"
+    },
+    "mcpServers": []
+  },
+  "verified": false,
+  "command_source": "https://agentclientprotocol.com/get-started/agents",
+  "notes": "【仅官方命令，待真机验证】Augment Code 的 Auggie，ACP 官方目录命令 auggie --acp；token 走 AUGMENT_API_TOKEN。"
+}

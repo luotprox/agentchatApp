@@ -1,0 +1,32 @@
+{
+  "id": "codex",
+  "label": "OpenAI Codex",
+  "version": 1,
+  "enabled": true,
+  "mode": "acp",
+  "acp_cmd": "codex-acp",
+  "cli_cmd": "codex exec \"{prompt}\"",
+  "bins": [
+    "codex-acp",
+    "codex"
+  ],
+  "cred_env": "OPENAI_API_KEY",
+  "credential_ref": "",
+  "env_file": "~/.config/agentchat/env.d/codex.env",
+  "proxy_env_var": "",
+  "resolver": {
+    "type": "path_lookup"
+  },
+  "protocol": {
+    "version": 1,
+    "clientCapabilities": {},
+    "clientInfo": {
+      "name": "agentchat",
+      "version": "1.0"
+    },
+    "mcpServers": []
+  },
+  "verified": false,
+  "command_source": "https://agentclientprotocol.com/get-started/agents",
+  "notes": "由 AgentChat 内置目录导出。可按需要修改本文件。"
+}

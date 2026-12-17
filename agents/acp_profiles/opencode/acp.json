@@ -1,0 +1,31 @@
+{
+  "id": "opencode",
+  "label": "OpenCode",
+  "version": 1,
+  "enabled": true,
+  "mode": "acp",
+  "acp_cmd": "opencode acp",
+  "cli_cmd": "opencode run \"{prompt}\"",
+  "bins": [
+    "opencode"
+  ],
+  "cred_env": "",
+  "credential_ref": "",
+  "env_file": "~/.config/agentchat/env.d/opencode.env",
+  "proxy_env_var": "",
+  "resolver": {
+    "type": "path_lookup"
+  },
+  "protocol": {
+    "version": 1,
+    "clientCapabilities": {},
+    "clientInfo": {
+      "name": "agentchat",
+      "version": "1.0"
+    },
+    "mcpServers": []
+  },
+  "verified": true,
+  "command_source": "https://agentclientprotocol.com/get-started/agents",
+  "notes": "【已真机验证】默认二进制在 ~/.opencode/bin/opencode；原生模型配置在 ~/.config/opencode/opencode.jsonc。"
+}

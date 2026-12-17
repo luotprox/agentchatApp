@@ -1,0 +1,29 @@
+{
+  "id": "mock",
+  "label": "Mock Agent (验证用)",
+  "version": 1,
+  "enabled": false,
+  "mode": "mock",
+  "acp_cmd": "",
+  "cli_cmd": "",
+  "bins": [],
+  "cred_env": "",
+  "credential_ref": "",
+  "env_file": "~/.config/agentchat/env.d/mock.env",
+  "proxy_env_var": "",
+  "resolver": {
+    "type": "none"
+  },
+  "protocol": {
+    "version": 1,
+    "clientCapabilities": {},
+    "clientInfo": {
+      "name": "agentchat",
+      "version": "1.0"
+    },
+    "mcpServers": []
+  },
+  "verified": false,
+  "command_source": "",
+  "notes": "本地验证用，不是真实 ACP agent。"
+}

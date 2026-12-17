@@ -1,0 +1,32 @@
+{
+  "id": "grok",
+  "label": "Grok Build (xAI) - 实测支持ACP",
+  "version": 1,
+  "enabled": true,
+  "mode": "acp",
+  "acp_cmd": "grok agent stdio",
+  "cli_cmd": "grok -p \"{prompt}\"",
+  "bins": [
+    "grok",
+    "grok-build"
+  ],
+  "cred_env": "XAI_API_KEY",
+  "credential_ref": "",
+  "env_file": "~/.config/agentchat/env.d/grok.env",
+  "proxy_env_var": "PROXY_URL",
+  "resolver": {
+    "type": "path_lookup"
+  },
+  "protocol": {
+    "version": 1,
+    "clientCapabilities": {},
+    "clientInfo": {
+      "name": "agentchat",
+      "version": "1.0"
+    },
+    "mcpServers": []
+  },
+  "verified": true,
+  "command_source": "https://agentclientprotocol.com/get-started/agents",
+  "notes": "【已真机验证，依赖本机 Clash 代理】ACP 命令为 grok agent stdio；agnes 端点需要 PROXY_URL；凭证只写引用，明文放 env.d/grok.env。"
+}

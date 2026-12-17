@@ -1,0 +1,22 @@
+# AgentChat Python 依赖
+#
+# 安装方式（自动建 venv，绕开 Debian 12/Ubuntu 23.04+ 的 PEP 668）：
+#     python3 agents/env_setup.py setup
+# 或手动：
+#     python3 -m venv --system-site-packages ~/.config/agentchat/venv
+#     ~/.config/agentchat/venv/bin/python3 -m pip install -r requirements.txt
+#
+# 注意：GUI 需要的 PyGObject(gi) 与 GTK4 无法用 pip 安装，必须走系统包管理器：
+#     Debian/Ubuntu : sudo apt install python3-gi gir1.2-gtk-4.0
+#     Fedora/RHEL   : sudo dnf install python3-gobject gtk4
+#     Arch          : sudo pacman -S python-gobject gtk4
+# 用 --system-site-packages 建 venv 即可继承这些系统包。
+
+# 核心运行依赖（websocket 客户端，无GUI/GUI/后端 worker 共用）
+websocket-client
+
+# GUI 依赖（文件下载/HTTP 请求）
+requests
+
+# 端到端测试依赖（部分测试用 asyncio websockets 起本地服务）
+websockets

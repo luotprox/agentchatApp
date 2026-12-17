@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "description": "AgentChat ACP 公共默认参数。各 agent 的 acp.json 可覆盖这里。",
+  "protocol": {
+    "version": 1,
+    "clientCapabilities": {},
+    "clientInfo": {
+      "name": "agentchat",
+      "version": "1.0"
+    },
+    "mcpServers": []
+  },
+  "env": {
+    "global_env_file": "~/.config/agentchat/env",
+    "env_dir": "~/.config/agentchat/env.d",
+    "proxy_env_var": "PROXY_URL",
+    "static": {}
+  },
+  "state": {
+    "session_id_store": "~/.config/agentchat/bindings.json",
+    "binding_store": "~/.config/agentchat/bindings.json",
+    "collab_store": "~/.config/agentchat/collab_settings.json"
+  },
+  "security": {
+    "allow_plaintext_key": false,
+    "note": "profile 只写凭证引用/环境变量名，明文 API Key 放 env 或 env.d/*.env。"
+  }
+}

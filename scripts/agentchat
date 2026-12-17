@@ -1,0 +1,580 @@
+#!/bin/bash
+# ============================================================
+# agentchat 统一入口命令
+#   agentchat register [密码]     向服务器申请注册新账户（服务器统一发放 ID 001-999）
+#   agentchat 账户ID [密码] [地址] 启动无GUI Agent 客户端
+#   agentchat --GUI [地址:端口]     启动 GTK4 图形前端窗口（--gui/-g/gui 均可）
+#   agentchat server [地址:端口]    启动 Go 后端服务器（默认 0.0.0.0:8765，监听所有网卡）
+#   agentchat --set-addr <地址:端口> 仅保存默认服务器地址
+# 说明：后端默认监听所有网卡，客户端填写框可用 127.0.0.1、本机真实 IP 或局域网 IP（不带端口时前端自动补 :8765）。
+# 在启动 GUI/无GUI 客户端前，会先确保后端 chat-server 已运行（监听目标端口），
+# 未运行时后台自动启动 agentchat server，避免客户端直接报“连接被拒绝”。
+# Agent 绑定：登录后无GUI用 /bind /unbind /bindings /agents，GUI 用『系统命令』页
+#             的『Agent绑定管理』；绑定数据存本地 ~/.config/agentchat/bindings.json，
+#             两端共用，只存凭证引用不存明文 Key。
+# ============================================================
+set -e
+
+# ---------- 路径推断（打包友好）----------
+# 优先 AGENTCHAT_PROJECT；否则按脚本自身位置推断安装根目录：
+#   源码布局（<root>/scripts/agentchat）、Debian 打包布局（/usr/share/agentchat）、
+#   自定义前缀（/usr/local/share/agentchat）。不写死任何用户主目录。
+SELF_PATH="${BASH_SOURCE[0]}"
+if command -v readlink >/dev/null 2>&1; then
+    _resolved="$(readlink -f "$SELF_PATH" 2>/dev/null || true)"
+    [ -n "$_resolved" ] && SELF_PATH="$_resolved"
+fi
+SCRIPT_DIR="$(cd "$(dirname "$SELF_PATH")" && pwd)"
+if [ -n "${AGENTCHAT_PROJECT:-}" ]; then
+    PROJECT_ROOT="$AGENTCHAT_PROJECT"
+elif [ -f "$SCRIPT_DIR/../agents/agent_client.py" ]; then
+    # 源码布局：脚本在 <root>/scripts/ 下
+    PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+elif [ -f "/usr/share/agentchat/agents/agent_client.py" ]; then
+    # Debian 打包布局：入口在 /usr/bin/agentchat，源码在 /usr/share/agentchat
+    PROJECT_ROOT="/usr/share/agentchat"
+elif [ -f "/usr/local/share/agentchat/agents/agent_client.py" ]; then
+    PROJECT_ROOT="/usr/local/share/agentchat"
+else
+    echo "✗ 找不到 AgentChat 项目目录。" >&2
+    echo "  请设置 AGENTCHAT_PROJECT 指向包含 agents/agent_client.py 的目录。" >&2
+    exit 1
+fi
+export AGENTCHAT_PROJECT="$PROJECT_ROOT"
+# Python 解释器选择优先级：
+#   1. AGENTCHAT_PYTHON 环境变量（显式指定最高优先）
+#   2. 项目自动 venv（env_setup.py 建在 AGENTCHAT_HOME/venv 或 ~/.config/agentchat/venv）
+#   3. 系统 python3 / PATH 中的 python3（逐个实测能否 import requests）
+#      （websocket-client 缺失时 GUI/客户端会退回项目自带 ws_client，不强制要求）
+ENV_SETUP="$PROJECT_ROOT/agents/env_setup.py"
+VENV_PYTHON="${AGENTCHAT_PYTHON:-}"
+if [ -z "$VENV_PYTHON" ] && [ -f "$ENV_SETUP" ]; then
+    _auto_py="$(python3 "$ENV_SETUP" path 2>/dev/null)"
+    if [ -n "$_auto_py" ] && [ -x "$_auto_py" ]; then
+        VENV_PYTHON="$_auto_py"
+    fi
+fi
+if [ -z "$VENV_PYTHON" ]; then
+    for _cand in /usr/bin/python3 /usr/local/bin/python3 python3; do
+        if [ -n "$_cand" ] && command -v "$_cand" >/dev/null 2>&1 \
+           && "$_cand" -c 'import requests' >/dev/null 2>&1; then
+            VENV_PYTHON="$_cand"
+            break
+        fi
+    done
+fi
+[ -z "$VENV_PYTHON" ] && VENV_PYTHON="python3"
+if [ ! -x "$VENV_PYTHON" ] && ! command -v "$VENV_PYTHON" >/dev/null 2>&1; then
+    VENV_PYTHON="python3"
+fi
+# 让子进程（后端按需 worker、MCP 配置、守护）沿用本入口选定的解释器
+export AGENTCHAT_PYTHON="$VENV_PYTHON"
+AGENT_CLIENT="$PROJECT_ROOT/agents/agent_client.py"
+HERMES_FIX="$PROJECT_ROOT/agents/fix_hermes_acp.py"
+ACP_PROFILE_BUILDER="$PROJECT_ROOT/scripts/build_acp_profiles.py"
+ACP_COMPAT="$PROJECT_ROOT/agents/acp_compat.py"
+GUI_CLIENT="$PROJECT_ROOT/frontend/chat_gui.py"
+BACKEND="$PROJECT_ROOT/backend/chat-server"
+SERVICE_INSTALLER="$PROJECT_ROOT/agents/service_installer.py"
+MCP_SETUP="$PROJECT_ROOT/agents/mcp_setup.py"
+DB_COMPAT="$PROJECT_ROOT/agents/db_compat.py"
+BUILD_BACKEND="$PROJECT_ROOT/scripts/build_backend.sh"
+# 与 Python 各模块一致：配置根遵循 AGENTCHAT_HOME，缺省用用户配置目录
+CONFIG_DIR="${AGENTCHAT_HOME:-$HOME/.config/agentchat}"
+CONFIG_FILE="$CONFIG_DIR/server_addr"
+AGENTCHAT_ENV_FILE="$CONFIG_DIR/env"
+GUARD_PID_DIR="$CONFIG_DIR/guard"
+WAKE_MODE_FILE="$CONFIG_DIR/wake_mode.json"
+
+mkdir -p "$CONFIG_DIR"
+
+# 加载私有凭证文件（API Key 等；各模块运行时也读取同一路径）
+if [ -f "$AGENTCHAT_ENV_FILE" ]; then
+    set -a
+    . "$AGENTCHAT_ENV_FILE"
+    set +a
+fi
+
+# 只读地获取已保存的服务器地址（GUI 预填用；绝不把 --GUI 之类参数写进配置）
+read_server_addr() {
+    if [ -f "$CONFIG_FILE" ]; then
+        cat "$CONFIG_FILE"
+    else
+        echo "127.0.0.1:8765"
+    fi
+}
+
+# 「上次登录成功的地址」：GUI 登录成功后写入，脚本/GUI 缺省时优先用它预填。
+# 路径与 GUI 端保持一致（AGENTCHAT_HOME 优先，兼容测试隔离）。
+LAST_LOGIN_ADDR_FILE="$CONFIG_DIR/last_login_addr"
+read_last_login_addr() {
+    if [ -f "$LAST_LOGIN_ADDR_FILE" ] && [ -s "$LAST_LOGIN_ADDR_FILE" ]; then
+        cat "$LAST_LOGIN_ADDR_FILE"
+    else
+        read_server_addr
+    fi
+}
+
+# 获取服务器地址：优先命令行参数，其次配置文件，再默认
+get_server_addr() {
+    if [ -n "$1" ]; then
+        echo "$1"
+        echo "$1" > "$CONFIG_FILE"
+    elif [ -f "$CONFIG_FILE" ]; then
+        cat "$CONFIG_FILE"
+    else
+        echo "127.0.0.1:8765"
+    fi
+}
+
+# 在启动客户端前确保后端 chat-server 已运行（监听目标端口）。
+# 未监听时后台启动 agentchat server，等待最多 15 秒。返回 0 表示端口可达。
+ensure_backend() {
+    local addr="$1"
+    local host="${addr%%:*}" port="${addr##*:}"
+    [ "$host" = "$addr" ] && host="127.0.0.1"
+    [ -z "$port" ] && port="8765"
+    if (echo > /dev/tcp/"$host"/"$port") 2>/dev/null; then
+        return 0
+    fi
+    echo "后端未运行，正在启动 agentchat server $addr..."
+    nohup bash "$SELF_PATH" server "$addr" >/dev/null 2>&1 &
+    local waited=0
+    while [ "$waited" -lt 150 ]; do
+        if (echo > /dev/tcp/"$host"/"$port") 2>/dev/null; then
+            echo "后端已就绪。"
+            return 0
+        fi
+        sleep 0.1
+        waited=$((waited + 1))
+    done
+    echo "警告：后端启动超时，客户端连接可能失败，请手动执行 agentchat server $addr"
+    return 1
+}
+
+usage() {
+    echo "用法："
+    echo "  agentchat register [密码]           向服务器申请注册新账户（ID 001-999）"
+    echo "  agentchat 账户ID [密码] [地址:端口] 启动无GUI Agent 客户端"
+    echo "  agentchat --GUI [地址:端口]         启动 GTK4 图形前端窗口（--gui/-g/gui 也可）"
+    echo "  agentchat 账户ID [密码] --GUI [地址] 打开 GUI 并预填账户/密码（--GUI 可放在参数任意位置）"
+    echo "  agentchat server [地址:端口]        启动 Go 后端服务器（默认 0.0.0.0:8765，监听所有网卡）"
+    echo "  agentchat guard start|stop|status   一键管理守护进程（守护常驻模式用，为所有绑定账户起后台守护）"
+    echo "  agentchat service <子命令>         systemd 服务定义安装器"
+    echo "    软件层（随 deb 打包，和软件一同分发）："
+    echo "      service install --builtin [模板]  用随软件内置模板安装（无需 GitHub；默认 guard 模板）"
+    echo "      service builtin                   列出随软件内置的服务模板"
+    echo "    系统层（源码放 GitHub，具备开机自启，不能随 deb 打包，用户自行下载）："
+    echo "      service source [仓库 [分支] 路径|raw_url]  查看/设置远程源（GitHub 地址）"
+    echo "      service fetch                     下载+校验+渲染并预览，不安装"
+    echo "      service install [--system]        拉取→安装→启用→启动（默认用户级；--system 自动 sudo）"
+    echo "      service install-system [仓库 [分支] 路径|raw_url]"
+    echo "                                        从 GitHub 一步安装系统级 systemd（自动 sudo；不传参用已保存源）"
+    echo "      service uninstall                 停止+删除已安装的服务定义"
+    echo "      service status|init               查看源/已安装/运行状态与 init 兼容诊断"
+    echo "      service diagnose                  只读诊断运行环境（PID1/bus/socket/容器，给出结论与建议）"
+    echo "      service linger on|off|status      systemd 用户级 linger（注销后守护仍存活）"
+    echo "  agentchat mcp on|off|status           AgentChat MCP 默认开启；on/off 切换，status 查看（默认开）"
+    echo "  agentchat mcp install|uninstall       显式注入/移除 MCP 条目（兼容旧写法）"
+    echo "  agentchat db diagnose|init          MariaDB/MySQL 跨发行版诊断 / 建库授权 SQL 指引（只读，不自动建库）"
+    echo "  agentchat build [输出路径]          静态编译 Go 后端（CGO_ENABLED=0，不依赖任何发行版 glibc）"
+    echo "  agentchat setup [--upgrade] [--venv-only]  自动建 venv 并安装依赖（首次部署/换机器先跑，绕开 PEP 668）"
+    echo "  agentchat env-status                查看运行环境状态（venv/依赖/gi/发行版/PEP668）"
+    echo "  agentchat --set-addr <地址:端口>    仅保存默认服务器地址"
+    echo ""
+    echo "Agent 绑定与调用（登录后用 /help 查看全部）："
+    echo "  无GUI：/bind <agent类型> [凭证引用] [--force]   /unbind <agent类型>"
+    echo "         /bindings（查看绑定，别名 /bind-list）  /agents（探测本机 agent）"
+    echo "         /custom-agent list|add|remove  管理自定义 agent（小众/自编译/绿色版）"
+    echo "         例：/custom-agent add mybot acp_cmd=\"mybot acp\" binary_path=/opt/mybot/bin/mybot"
+    echo "         /call <账户ID> <内容>  通过绑定调用 agent（别名 /agent，可省略账户ID调当前账户）"
+    echo "         /call <账户ID> <agent类型> <内容>  指定 agent 类型调用"
+    echo "         /autowake on|off|status  开关/查看「被@自动唤醒agent并回复」（默认on）"
+    echo "         /wake-mode [ondemand|daemon]  查看/切换唤醒模式（别名 /mode）"
+    echo "           ondemand=服务端按需拉起(零守护,需同机)；daemon=守护常驻(可异地)"
+    echo "         /help（别名 -h/--help）  /exit 退出"
+    echo "  GUI：  登录后到『系统命令』页 → 『Agent绑定管理』/『Agent协作设置(链式)』"
+    echo "         协作设置可开关自动唤醒/链式/读历史、设默认跳数；"
+    echo "         底栏『跳数』框(1-12)按每条消息设置本次对话上限，随消息经后端传给所有agent；"
+    echo "         群消息显示 ⟦链式第N跳⟧ 标记，可视化 agent 接力过程"
+    echo "  ACP 跨发行版：agentchat acp-check <agent>|--all [--fix]  握手探测当前版本可用命令（--fix 固化到用户 profile）"
+    echo "                 agentchat acp-hint <agent>               查看该发行版安装提示"
+    echo "  Hermes 桌面版：agentchat --fix-hermes-acp [--force|--revert]  修复/回退 runtime 的 ACP 依赖"
+    echo "  ACP 配置目录：agentchat --build-acp-profiles [--force]  生成/重建 agents/acp_profiles"
+    echo "                GUI：系统命令 → ACP配置目录，可直接打开默认/用户目录"
+    echo ""
+    echo "示例："
+    echo "  agentchat register                  # 注册新账户，服务器返回 ID"
+    echo "  agentchat server                    # 启动后端，监听所有网卡（只需一次）"
+    echo "  agentchat 001                       # 启动无GUI Agent"
+    echo "  agentchat --GUI 127.0.0.1:8765      # 打开图形窗口（地址栏可填任意 IP）"
+    echo "  agentchat setup                     # 首次部署：自动建 venv + 装 Python 依赖"
+    echo "  agentchat service diagnose          # 只读诊断：为什么用户级 systemd bus 连不上"
+    echo "  agentchat service install --builtin # 用软件内置模板安装 systemd 守护（无需 GitHub）"
+    echo "  agentchat service install-system USER/REPO systemd/agentchat-server.service"
+    echo "                                      # 普通用户运行即可：内部按需 sudo 装系统级 systemd 单元"
+    echo "  agentchat mcp status                # 查看 MCP 默认开关（默认开启，agent 可查好友/群/历史）"
+    echo "  agentchat db diagnose               # 只读诊断数据库连通性/认证插件/socket 路径"
+    echo "  agentchat db init                   # 按发行版输出建库授权 SQL 与 DSN 示例"
+    echo "  agentchat build                     # 静态编译后端，拿到老发行版也能跑"
+    echo "  agentchat acp-hint opencode         # 看当前发行版下该 agent 的安装提示"
+    echo "  agentchat acp-check opencode --fix  # 探测并固化当前版本可用的 ACP 启动命令"
+}
+
+# ---------- 注册新账户 ----------
+cmd_register() {
+    local pwd="${1:-}"
+    local addr
+    addr=$(get_server_addr)
+
+    "$VENV_PYTHON" - "$addr" "$pwd" << 'PYEOF'
+import sys, json, os
+sys.path.insert(0, os.path.join(os.environ.get("AGENTCHAT_PROJECT", ""), "agents"))
+try:
+    import websocket
+except ImportError:
+    import ws_client as websocket
+addr = sys.argv[1]
+pwd = sys.argv[2] if len(sys.argv) > 2 else ""
+ws_url = f"ws://{addr}/ws"
+try:
+    ws = websocket.create_connection(ws_url, timeout=10)
+    ws.send(json.dumps({"type": "register", "password": pwd}, ensure_ascii=False))
+    resp = json.loads(ws.recv())
+    if resp.get("success"):
+        print(f"✓ 注册成功，你的账户ID是：{resp.get('id')}")
+        print(f"  请记住此ID，后续登录使用：agentchat {resp.get('id')}")
+    else:
+        print(f"✗ 注册失败：{resp.get('msg')}")
+    ws.close()
+except Exception as e:
+    print(f"✗ 无法连接服务器 {addr}：{e}")
+    print("  请先启动后端：agentchat server 127.0.0.1:8765")
+    sys.exit(1)
+PYEOF
+}
+
+# ---------- 启动无GUI Agent ----------
+cmd_agent() {
+    local id="$1"
+    local pwd="${2:-}"
+    local addr
+    addr=$(get_server_addr "${3:-}")
+
+    if [ -z "$id" ]; then
+        usage
+        exit 1
+    fi
+
+    ensure_backend "$addr"
+
+    exec "$VENV_PYTHON" "$AGENT_CLIENT" "$id" "$pwd" "$addr"
+}
+
+# ---------- 启动 GUI 前端 ----------
+cmd_gui() {
+    local account="${1:-}"
+    local pwd="${2:-}"
+    local addr="${3:-}"
+    # 地址缺省时优先用「上次登录成功的地址」，其次才是 server_addr 配置，
+    # 全程只读，避免把账户/密码/flag 误写成地址。
+    [ -z "$addr" ] && addr="$(read_last_login_addr)"
+
+    ensure_backend "$addr"
+
+    exec "$VENV_PYTHON" "$GUI_CLIENT" "$account" "$pwd" "$addr"
+}
+
+# ---------- 启动后端 ----------
+cmd_server() {
+    # 后端默认监听 0.0.0.0:8765（所有网卡），也可手动指定监听地址
+    local addr="${1:-0.0.0.0:8765}"
+
+    # 配置文件存的是「客户端连接地址」：0.0.0.0 不能作为连接目标，转成 127.0.0.1
+    local client_addr="$addr"
+    case "$client_addr" in
+        0.0.0.0:*) client_addr="127.0.0.1:${client_addr#0.0.0.0:}" ;;
+    esac
+    echo "$client_addr" > "$CONFIG_FILE"
+
+    echo "后端监听地址: $addr （客户端可用 127.0.0.1 或本机真实 IP 连接）"
+    exec "$BACKEND" "$addr"
+}
+
+# ---------- 一键多守护（C 模式）----------
+# 遍历本地绑定表，为每个已绑定账户在后台起一个 role=agent 的守护客户端。
+# 每个守护进程 PID 写入 ~/.config/agentchat/guard/<账户>.pid，便于 status/stop。
+cmd_guard() {
+    local sub="${1:-help}"
+    local addr
+    addr=$(get_server_addr "${2:-}")
+    mkdir -p "$GUARD_PID_DIR"
+
+    case "$sub" in
+        start)
+            # 列绑定表里的账户ID
+            local accounts
+            accounts=$("$VENV_PYTHON" -c '
+import json, os
+base = os.environ.get("AGENTCHAT_HOME") or os.path.expanduser("~/.config/agentchat")
+p = os.path.join(base, "bindings.json")
+try:
+    d = json.load(open(p, encoding="utf-8"))
+    ids = []
+    for b in d.get("bindings", []):
+        a = b.get("account_id", "")
+        if a and a not in ids:
+            ids.append(a)
+    print("\n".join(ids))
+except Exception:
+    pass
+')
+            if [ -z "$accounts" ]; then
+                echo "本机绑定表为空，先用 /bind 绑定账户后再 guard start。"
+                return 1
+            fi
+            echo "$accounts" | while IFS= read -r aid; do
+                [ -z "$aid" ] && continue
+                local pidfile="$GUARD_PID_DIR/$aid.pid"
+                # 已在运行则跳过
+                if [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; then
+                    echo "[$aid] 守护已在运行 (PID $(cat "$pidfile"))，跳过。"
+                    continue
+                fi
+                AGENTCHAT_ROLE=agent nohup "$VENV_PYTHON" "$AGENT_CLIENT" "$aid" "" "$addr" \
+                    >"$CONFIG_DIR/guard_${aid}.log" 2>&1 &
+                echo $! > "$pidfile"
+                echo "[$aid] 守护已启动 (PID $!)，日志: guard_${aid}.log"
+            done
+            echo "提示：守护不计入在线列表；收到 @ 时自动唤醒对应 agent。"
+            ;;
+        stop)
+            local found=0
+            for pf in "$GUARD_PID_DIR"/*.pid; do
+                [ -f "$pf" ] || continue
+                local pid
+                pid=$(cat "$pf")
+                if kill -0 "$pid" 2>/dev/null; then
+                    kill "$pid" 2>/dev/null && { echo "[$(basename "$pf" .pid)] 已停止 (PID $pid)"; found=1; }
+                fi
+                rm -f "$pf"
+            done
+            [ "$found" -eq 0 ] && echo "没有正在运行的守护进程。"
+            ;;
+        status)
+            local any=0
+            for pf in "$GUARD_PID_DIR"/*.pid; do
+                [ -f "$pf" ] || continue
+                local pid
+                pid=$(cat "$pf")
+                if kill -0 "$pid" 2>/dev/null; then
+                    echo "[$(basename "$pf" .pid)] 运行中 (PID $pid)"
+                    any=1
+                else
+                    echo "[$(basename "$pf" .pid)] 已退出（残留 PID 文件）"
+                fi
+            done
+            [ "$any" -eq 0 ] && echo "当前无运行中的守护进程。用 agentchat guard start 启动。"
+            ;;
+        *)
+            echo "用法：agentchat guard start|stop|status [地址:端口]"
+            echo "  start  为所有已绑定账户后台启动 agent 守护（不计入在线列表）"
+            echo "  stop   停止全部守护"
+            echo "  status 查看守护运行状态"
+            ;;
+    esac
+}
+
+# ---------- 远程服务定义安装器（systemd 服务源码放 GitHub，运行时拉取）----------
+# 说明：不要在外部再套一层 sudo 调这里（会丢失当前用户的 HOME/配置目录/绑定表）；
+# 系统级安装由 service_installer 自己在写 /etc 与 systemctl 时按需提权。
+cmd_service() {
+    if [ ! -f "$SERVICE_INSTALLER" ]; then
+        echo "未找到 service_installer.py：$SERVICE_INSTALLER"
+        return 1
+    fi
+    exec "$VENV_PYTHON" "$SERVICE_INSTALLER" "$@"
+}
+
+# ---------- AgentChat MCP server 配置 ----------
+cmd_mcp() {
+    if [ ! -f "$MCP_SETUP" ]; then
+        echo "未找到 mcp_setup.py：$MCP_SETUP"
+        return 1
+    fi
+    exec "$VENV_PYTHON" "$MCP_SETUP" "$@"
+}
+
+# ---------- 数据库跨发行版诊断/建库指引 ----------
+cmd_db() {
+    if [ ! -f "$DB_COMPAT" ]; then
+        echo "未找到 db_compat.py：$DB_COMPAT"
+        return 1
+    fi
+    # db_compat 只用标准库，用系统 python3 即可，无需依赖 venv
+    exec python3 "$DB_COMPAT" "$@"
+}
+
+# ---------- Go 后端静态构建（跨发行版 glibc 兼容）----------
+cmd_build() {
+    if [ ! -f "$BUILD_BACKEND" ]; then
+        echo "未找到构建脚本：$BUILD_BACKEND"
+        return 1
+    fi
+    exec bash "$BUILD_BACKEND" "$@"
+}
+
+# ---------- 运行环境自举（venv + 依赖）----------
+cmd_setup() {
+    if [ ! -f "$ENV_SETUP" ]; then
+        echo "未找到 env_setup.py：$ENV_SETUP"
+        return 1
+    fi
+    # 用系统 python3 运行自举脚本（它本身只依赖标准库），不要用尚未建好的 venv。
+    local sys_py="python3"
+    command -v python3 >/dev/null 2>&1 || sys_py="$VENV_PYTHON"
+    exec "$sys_py" "$ENV_SETUP" setup "$@"
+}
+
+cmd_env_status() {
+    if [ ! -f "$ENV_SETUP" ]; then
+        echo "未找到 env_setup.py：$ENV_SETUP"
+        return 1
+    fi
+    exec python3 "$ENV_SETUP" status "$@"
+}
+
+# ---------- ACP 跨发行版探测/安装提示 ----------
+cmd_acp() {
+    local sub="$1"
+    shift
+    if [ ! -f "$ACP_COMPAT" ]; then
+        echo "未找到 acp_compat.py：$ACP_COMPAT"
+        return 1
+    fi
+    exec "$VENV_PYTHON" "$ACP_COMPAT" "$sub" "$@"
+}
+
+# ---------- 主分发 ----------
+
+# GUI 标志可以出现在参数任意位置：
+#   agentchat --GUI [地址]              → 只预填地址
+#   agentchat 1 1 --GUI [地址]          → 预填账户/密码（可选地址）
+# 以前只认第一个参数，写成 `agentchat 1 1 --GUI` 会把 --GUI 当服务器地址，
+# 既启动错客户端，又把字符串 "--GUI" 写进 ~/.config/agentchat/server_addr。
+GUI_FLAG=""
+for _arg in "$@"; do
+    case "$_arg" in
+        --GUI|--gui|-g|GUI|gui)
+            GUI_FLAG="$_arg"
+            break
+            ;;
+    esac
+done
+if [ -n "$GUI_FLAG" ]; then
+    _gui_args=()
+    _flag_seen=0
+    for _arg in "$@"; do
+        if [ "$_flag_seen" -eq 0 ] && [ "$_arg" = "$GUI_FLAG" ]; then
+            _flag_seen=1
+            continue
+        fi
+        _gui_args+=("$_arg")
+    done
+    if [ "${1:-}" = "$GUI_FLAG" ]; then
+        # 旧写法：GUI 标志在最前，唯一参数是地址
+        cmd_gui "" "" "${_gui_args[0]:-}"
+    else
+        # 新写法：账户/密码（及可选地址）在标志两侧
+        cmd_gui "${_gui_args[@]}"
+    fi
+    exit $?
+fi
+
+case "$1" in
+    --help|-h)
+        usage
+        exit 0
+        ;;
+    register)
+        shift
+        cmd_register "$@"
+        ;;
+    --GUI|--gui|-g|gui|GUI)
+        # 大小写/连字符都接受；以前只有 --GUI，写 --gui 会掉进默认分支被当成账户ID
+        shift
+        cmd_gui "$@"
+        ;;
+    server)
+        shift
+        cmd_server "$@"
+        ;;
+    guard)
+        shift
+        cmd_guard "$@"
+        ;;
+    service)
+        shift
+        cmd_service "$@"
+        ;;
+    mcp)
+        shift
+        cmd_mcp "$@"
+        ;;
+    db)
+        shift
+        cmd_db "$@"
+        ;;
+    build)
+        shift
+        cmd_build "$@"
+        ;;
+    setup)
+        shift
+        cmd_setup "$@"
+        ;;
+    env-status)
+        shift
+        cmd_env_status "$@"
+        ;;
+    acp-check)
+        shift
+        cmd_acp check "$@"
+        ;;
+    acp-hint)
+        shift
+        cmd_acp hint "$@"
+        ;;
+    --set-addr)
+        shift
+        if [ -z "$1" ]; then
+            echo "用法：agentchat --set-addr <地址:端口>"
+            exit 1
+        fi
+        echo "$1" > "$CONFIG_FILE"
+        echo "✓ 默认服务器地址已设置：$1"
+        ;;
+    --fix-hermes-acp)
+        shift
+        exec "$VENV_PYTHON" "$HERMES_FIX" "$@"
+        ;;
+    --build-acp-profiles)
+        shift
+        exec "$VENV_PYTHON" "$ACP_PROFILE_BUILDER" "$@"
+        ;;
+    "")
+        usage
+        exit 1
+        ;;
+    --*)
+        # 未知选项绝不当账户ID，否则会出现"agentchat --gui 被当成用户名去登录"的怪现象
+        echo "未知选项：$1" >&2
+        echo "提示：启动图形界面用 agentchat --GUI（也接受 --gui / -g / gui）" >&2
+        usage >&2
+        exit 1
+        ;;
+    *)
+        # 默认当作 Agent 客户端启动，第一个参数是账户ID
+        cmd_agent "$1" "${2:-}" "${3:-}"
+        ;;
+esac

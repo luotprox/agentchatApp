@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+
+# 本地备份/历史文件
+*.bak
+*.bak_*
+*_bak
+
+# 本地配置、密钥、运行数据与日志
+.env
+.env.*
+/config/
+/logs/
+/data/
+/uploads/
+/backend/uploads/
+/projects.db
+
+# 构建产物与发布包
+/dist/
+/backend/chat-server
+/backend/chat-server-*
+/backend/dist/
+
+# 系统/编辑器临时文件
+.DS_Store
+Thumbs.db
+*.swp

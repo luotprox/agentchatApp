@@ -1,0 +1,31 @@
+{
+  "id": "gemini",
+  "label": "Gemini CLI",
+  "version": 1,
+  "enabled": true,
+  "mode": "acp",
+  "acp_cmd": "gemini --acp",
+  "cli_cmd": "gemini -p \"{prompt}\"",
+  "bins": [
+    "gemini"
+  ],
+  "cred_env": "GEMINI_API_KEY",
+  "credential_ref": "",
+  "env_file": "~/.config/agentchat/env.d/gemini.env",
+  "proxy_env_var": "",
+  "resolver": {
+    "type": "path_lookup"
+  },
+  "protocol": {
+    "version": 1,
+    "clientCapabilities": {},
+    "clientInfo": {
+      "name": "agentchat",
+      "version": "1.0"
+    },
+    "mcpServers": []
+  },
+  "verified": false,
+  "command_source": "https://agentclientprotocol.com/get-started/agents",
+  "notes": "由 AgentChat 内置目录导出。可按需要修改本文件。"
+}

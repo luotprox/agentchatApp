@@ -1,0 +1,125 @@
+{
+  "version": 1,
+  "description": "AgentChat ACP 配置索引；每个 agent 一个目录。",
+  "agents": [
+    {
+      "id": "augment",
+      "label": "Augment Code (Auggie) - ACP官方",
+      "mode": "acp",
+      "enabled": true,
+      "path": "augment/acp.json"
+    },
+    {
+      "id": "claude",
+      "label": "Claude Code",
+      "mode": "acp",
+      "enabled": true,
+      "path": "claude/acp.json"
+    },
+    {
+      "id": "codex",
+      "label": "OpenAI Codex",
+      "mode": "acp",
+      "enabled": true,
+      "path": "codex/acp.json"
+    },
+    {
+      "id": "copilot",
+      "label": "GitHub Copilot CLI",
+      "mode": "acp",
+      "enabled": true,
+      "path": "copilot/acp.json"
+    },
+    {
+      "id": "cursor",
+      "label": "Cursor Agent",
+      "mode": "acp",
+      "enabled": true,
+      "path": "cursor/acp.json"
+    },
+    {
+      "id": "gemini",
+      "label": "Gemini CLI",
+      "mode": "acp",
+      "enabled": true,
+      "path": "gemini/acp.json"
+    },
+    {
+      "id": "goose",
+      "label": "Goose (Block) - ACP官方",
+      "mode": "acp",
+      "enabled": true,
+      "path": "goose/acp.json"
+    },
+    {
+      "id": "grok",
+      "label": "Grok Build (xAI) - 实测支持ACP",
+      "mode": "acp",
+      "enabled": true,
+      "path": "grok/acp.json"
+    },
+    {
+      "id": "hermes",
+      "label": "Hermes Agent (含中文桌面版)",
+      "mode": "acp",
+      "enabled": true,
+      "path": "hermes/acp.json"
+    },
+    {
+      "id": "junie",
+      "label": "Junie (JetBrains) - ACP官方",
+      "mode": "acp",
+      "enabled": true,
+      "path": "junie/acp.json"
+    },
+    {
+      "id": "kimi",
+      "label": "Kimi CLI",
+      "mode": "acp",
+      "enabled": true,
+      "path": "kimi/acp.json"
+    },
+    {
+      "id": "kiro",
+      "label": "Kiro CLI",
+      "mode": "acp",
+      "enabled": true,
+      "path": "kiro/acp.json"
+    },
+    {
+      "id": "mock",
+      "label": "Mock Agent (验证用)",
+      "mode": "mock",
+      "enabled": false,
+      "path": "mock/acp.json"
+    },
+    {
+      "id": "opencode",
+      "label": "OpenCode",
+      "mode": "acp",
+      "enabled": true,
+      "path": "opencode/acp.json"
+    },
+    {
+      "id": "qoder",
+      "label": "Qoder CLI (Alibaba) - ACP官方",
+      "mode": "acp",
+      "enabled": true,
+      "path": "qoder/acp.json"
+    },
+    {
+      "id": "qwen",
+      "label": "Qwen Code",
+      "mode": "acp",
+      "enabled": true,
+      "path": "qwen/acp.json"
+    },
+    {
+      "id": "workbuddy",
+      "label": "WorkBuddy",
+      "mode": "cli",
+      "enabled": false,
+      "path": "workbuddy/acp.json"
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+[Unit]
+Description=AgentChat agent guard for account %i
+Documentation=agentchat --help
+After=network-online.target agentchat-server.service
+Wants=agentchat-server.service
+
+[Service]
+Type=simple
+User={{AGENTCHAT_USER}}
+Environment=AGENTCHAT_ROLE=agent
+Environment=AGENTCHAT_ACCOUNT=%i
+# 显式传入配置根/项目根：与安装时渲染出的本机路径保持一致（含自定义 AGENTCHAT_HOME）
+Environment=AGENTCHAT_HOME={{AGENTCHAT_HOME}}
+Environment=AGENTCHAT_PROJECT={{AGENTCHAT_PROJECT}}
+# 连本机后端必须绕过代理，否则 websocket-client 会被 HTTP(S)_PROXY 拦截（对齐 guard_launcher）
+Environment=no_proxy=*
+Environment=NO_PROXY=*
+# 若本机有 NVIDIA/AGNES 等代理，需在此处清空或指定，避免守护进程误走代理导致 WS 502
+# Environment=HTTP_PROXY=
+# Environment=HTTPS_PROXY=
+ExecStartPre=-/bin/mkdir -p {{AGENTCHAT_HOME}}
+ExecStart={{AGENTCHAT_PYTHON}} {{AGENTCHAT_CLIENT}} %i "" {{AGENTCHAT_ADDR}}
+Restart=always
+RestartSec=5
+WorkingDirectory={{AGENTCHAT_PROJECT}}
+StandardOutput=append:{{AGENTCHAT_HOME}}/guard_%i.log
+StandardError=append:{{AGENTCHAT_HOME}}/guard_%i.log
+
+[Install]
+# 同一份定义同时服务 user scope(default.target)与 system scope(multi-user.target)
+WantedBy=default.target
+WantedBy=multi-user.target

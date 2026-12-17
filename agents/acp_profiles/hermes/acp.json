@@ -1,0 +1,31 @@
+{
+  "id": "hermes",
+  "label": "Hermes Agent (含中文桌面版)",
+  "version": 1,
+  "enabled": true,
+  "mode": "acp",
+  "acp_cmd": "hermes acp",
+  "cli_cmd": "",
+  "bins": [
+    "hermes"
+  ],
+  "cred_env": "",
+  "credential_ref": "",
+  "env_file": "~/.config/agentchat/env",
+  "proxy_env_var": "",
+  "resolver": {
+    "type": "hermes_desktop"
+  },
+  "protocol": {
+    "version": 1,
+    "clientCapabilities": {},
+    "clientInfo": {
+      "name": "agentchat",
+      "version": "1.0"
+    },
+    "mcpServers": []
+  },
+  "verified": true,
+  "command_source": "https://agentclientprotocol.com/get-started/agents",
+  "notes": "【已真机验证】Hermes 桌面版 runtime 自动探测；HERMES_HOME 由代码动态注入；ACP 依赖 wheel 由 fix_hermes_acp.py 注入 runtime _internal。"
+}
