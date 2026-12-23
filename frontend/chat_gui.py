@@ -951,7 +951,12 @@ class AgentChatGUI:
             self._show_error("连接失败", f"无法连接服务器 {addr}：{e}")
 
     def _perform_login(self, server):
-        """执行登录，成功后切换到主聊天界面。"""
+        """执行登录，成功后切换到主聊天界面。
+
+        注意：本方法可能运行在工作线程（手动点登录时 do_login 起线程调用）。
+        GTK 不是线程安全的，所有涉及控件的操作都必须通过 GLib.idle_add
+        切回 GTK 主线程执行，否则会从非主线程操作控件导致崩溃/闪退。
+        """
         self.ws = websocket.create_connection(f"ws://{server}/ws", timeout=10)
         self.ws.send(
             json.dumps(
@@ -973,29 +978,36 @@ class AgentChatGUI:
             # 启动后台接收线程，避免阻塞 GTK 主线程
             self.recv_thread = threading.Thread(target=self._recv_loop, daemon=True)
             self.recv_thread.start()
-            self.login_win.set_visible(False)
-            try:
-                self.create_main_ui()
-            except Exception as e:
-                # 如果主界面构建失败，重新显示登录窗口并报错
-                self.login_win.set_visible(True)
-                self._set_status(f"主界面构建失败：{e}")
-                import traceback
-                traceback.print_exc()
-                return
-            GLib.timeout_add(100, self.poll_messages)
-            # 登录后加载保存的会话（不再自动加载全局历史）
-            GLib.timeout_add(300, self.load_and_restore_session)
-            GLib.timeout_add(600, self.refresh_friends)
-            GLib.timeout_add(900, self.refresh_pending_items)
-            # daemon 模式：登录即自动拉起守护（等价于 guard start 的效果），
-            # 用异步 timeout 执行，避免 subprocess 阻塞 GTK 主线程。
-            if wake_mode.get_mode() == "daemon":
-                GLib.timeout_add(1200, self._auto_start_guards)
+            # 关键：切/建窗口等 GTK 操作必须回到主线程，避免线程不安全崩溃
+            GLib.idle_add(self._on_login_success)
         else:
-            self._set_status(f"登录失败：{str(resp.get('msg', ''))}")
+            msg = str(resp.get("msg", ""))
+            GLib.idle_add(self._set_status, f"登录失败：{msg}")
             self.ws.close()
             self.ws = None
+
+    def _on_login_success(self):
+        """登录成功后的 UI 切换，只在 GTK 主线程执行（由 idle_add 调度）。"""
+        self.login_win.set_visible(False)
+        try:
+            self.create_main_ui()
+        except Exception as e:
+            # 如果主界面构建失败，重新显示登录窗口并报错
+            self.login_win.set_visible(True)
+            self._set_status(f"主界面构建失败：{e}")
+            import traceback
+            traceback.print_exc()
+            return False
+        GLib.timeout_add(100, self.poll_messages)
+        # 登录后加载保存的会话（不再自动加载全局历史）
+        GLib.timeout_add(300, self.load_and_restore_session)
+        GLib.timeout_add(600, self.refresh_friends)
+        GLib.timeout_add(900, self.refresh_pending_items)
+        # daemon 模式：登录即自动拉起守护（等价于 guard start 的效果），
+        # 用异步 timeout 执行，避免 subprocess 阻塞 GTK 主线程。
+        if wake_mode.get_mode() == "daemon":
+            GLib.timeout_add(1200, self._auto_start_guards)
+        return False
 
     def _auto_start_guards(self):
         """daemon 模式登录成功后自动拉起本地绑定账户的 agent 守护。

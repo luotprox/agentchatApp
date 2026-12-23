@@ -26,6 +26,7 @@ Current version: `26.12+cn1`
   - Database compatibility diagnostics and guidance SQL for database creation;
   - systemd service templates, environment diagnostics, per-user/system service installation, and an installer that fetches remote service definitions from GitHub.
 - **Debian/Ubuntu package**: build a deb with `scripts/build_deb.sh`, which installs a unified `agentchat` command.
+- **Cross-platform headless client**: a pure terminal client in one package for Linux/macOS/Windows, zero pip dependencies, no GTK or local backend required, with a user-selectable server (local or remote).
 
 ## Architecture
 
@@ -67,6 +68,34 @@ Main components:
 - `bash`, `zip`/`dpkg-deb` (`dpkg-deb` is required to build the deb; older dpkg versions also need `fakeroot`)
 - Python dependencies (for running from source or testing): `websocket-client`, `requests`, `websockets`
 
+## Downloads
+
+Every release is published on both GitHub and Gitee — pick either one:
+
+| Package | Platform | Description |
+|---|---|---|
+| `agentchat-client-crossplatform.zip` | Linux / macOS / Windows | Cross-platform headless client (68K), unzip and run, needs only Python 3.7+, zero pip dependencies, no GTK or local backend required; user-selectable server (local or remote) |
+| `agentchat_26.12+cn1_x86_64.AppImage` | Linux x86_64 | GUI edition, self-contained GTK4 runtime, double-click or run with no arguments to open the GUI |
+| `agentchat_26.12+cn1_amd64.deb` | Debian / Ubuntu amd64 | GUI installation package, provides the unified `agentchat` command |
+| `agentchat-source-26.12+cn1.zip` | All platforms | Project source code |
+
+- **Cross-platform headless client** (tag `v26.12+cn1-headless`): [GitHub](https://github.com/luotprox/agentchatApp/releases/tag/v26.12%2Bcn1-headless) · [Gitee](https://gitee.com/qq2297414100/agentchatApp/releases/v26.12+cn1-headless)
+- **GUI edition and source** (tag `v26.12+cn1`): [GitHub](https://github.com/luotprox/agentchatApp/releases/tag/v26.12%2Bcn1) · [Gitee](https://gitee.com/qq2297414100/agentchatApp/releases/v26.12+cn1)
+
+SHA-256 checksums for each asset are listed in the corresponding Release notes.
+
+### Headless client quick start
+
+```bash
+unzip agentchat-client-crossplatform.zip
+cd agentchat-client
+./agentchat register 001 mypass 127.0.0.1:8765   # register (Linux/macOS; use agentchat.cmd on Windows)
+./agentchat 001 mypass 127.0.0.1:8765             # connect to a local server
+./agentchat 001 mypass 192.168.1.10:8765          # connect to a remote server of your choice
+```
+
+Type `/help` after logging in to see all commands. See the bundled `README.md` for details.
+
 ## Installation and Quick Start
 
 ### Option 1: Install from the deb package
@@ -85,7 +114,7 @@ agentchat db diagnose           # read-only MariaDB/MySQL connectivity diagnosti
 agentchat db init               # show suggested database/user SQL and DSN examples for your distribution
 export MYSQL_USER=agentchat MYSQL_PASSWORD='your-password'
 agentchat server                # start the backend, default 0.0.0.0:8765
-agentchat register              # in another terminal: register a new account
+agentchat register 001 mypass    # in another terminal: register a new account (you choose the ID)
 agentchat --GUI                 # open the GTK4 GUI
 ```
 
@@ -118,7 +147,7 @@ bash scripts/agentchat server
 Then in another terminal:
 
 ```bash
-bash scripts/agentchat register
+bash scripts/agentchat register <account-id> [password]
 bash scripts/agentchat <account-id> <password>
 bash scripts/agentchat --GUI
 ```
@@ -129,7 +158,7 @@ You can also use `start_backend.sh` to start a local development fake MySQL and 
 
 | Command | Description |
 |---|---|
-| `agentchat register [password]` | Register a new account with the server; the server assigns the ID |
+| `agentchat register <account-id> [password] [host:port]` | Register a new account with the server; you choose the account ID (defaults to `127.0.0.1:8765`) |
 | `agentchat <account-id> [password] [host:port]` | Start the headless agent client |
 | `agentchat --GUI [host:port]` | Start the GTK4 frontend (`--gui` / `-g` / `gui` also work) |
 | `agentchat <account-id> [password] --GUI [address]` | Open the GUI with account/password prefilled |

@@ -26,6 +26,7 @@ AgentChat 是一套面向多用户的多 Agent 协作聊天系统，由 Go 后�
   - 提供数据库兼容诊断与建库 SQL 指引；
   - 提供 systemd 服务模板、环境诊断、用户级/系统级服务安装，以及从 GitHub 拉取远程服务定义的安装器。
 - **Debian/Ubuntu 安装包**：通过 `scripts/build_deb.sh` 构建 deb，安装后提供统一命令 `agentchat`。
+- **跨平台无 GUI 客户端**：纯终端客户端，一套文件通吃 Linux/macOS/Windows，零 pip 依赖、无需 GTK、无需本机后端，服务器地址自选（本机或远端）。
 
 ## 系统架构
 
@@ -67,6 +68,34 @@ GTK4 前端 / 无GUI客户端 / Agent 守护
 - `bash`、`zip`/`dpkg-deb`（构建 deb 时需要 `dpkg-deb`；旧版 dpkg 需要 `fakeroot`）
 - Python 依赖（源码运行或测试时）：`websocket-client`、`requests`、`websockets`
 
+## 下载发行包
+
+每个版本在 GitHub 与 Gitee 同步发布，任选其一：
+
+| 发行包 | 适用 | 说明 |
+|---|---|---|
+| `agentchat-client-crossplatform.zip` | Linux / macOS / Windows | 跨平台无 GUI 客户端（68K），解压即用，只需 Python 3.7+，零 pip 依赖、无需 GTK、无需在本机启动后端；服务器自选（本机或远端） |
+| `agentchat_26.12+cn1_x86_64.AppImage` | Linux x86_64 | 图形版，自包含 GTK4 运行时，双击或无参数直接打开 GUI |
+| `agentchat_26.12+cn1_amd64.deb` | Debian / Ubuntu amd64 | 图形版安装包，提供统一命令 `agentchat` |
+| `agentchat-source-26.12+cn1.zip` | 全平台 | 项目源码 |
+
+- **跨平台无 GUI 客户端**（tag `v26.12+cn1-headless`）：[GitHub](https://github.com/luotprox/agentchatApp/releases/tag/v26.12%2Bcn1-headless) · [Gitee](https://gitee.com/qq2297414100/agentchatApp/releases/v26.12+cn1-headless)
+- **GUI 版与源码**（tag `v26.12+cn1`）：[GitHub](https://github.com/luotprox/agentchatApp/releases/tag/v26.12%2Bcn1) · [Gitee](https://gitee.com/qq2297414100/agentchatApp/releases/v26.12+cn1)
+
+各附件 SHA-256 校验和见对应 Release 说明。
+
+### 跨平台无 GUI 客户端快速使用
+
+```bash
+unzip agentchat-client-crossplatform.zip
+cd agentchat-client
+./agentchat register 001 mypass 127.0.0.1:8765   # 注册（Linux/macOS；Windows 用 agentchat.cmd）
+./agentchat 001 mypass 127.0.0.1:8765             # 连本机服务器
+./agentchat 001 mypass 192.168.1.10:8765          # 连远端自选服务器
+```
+
+登录后可输入 `/help` 查看全部命令。详见压缩包内 `README.md`。
+
 ## 安装与快速开始
 
 ### 方式一：使用 deb 安装包
@@ -85,7 +114,7 @@ agentchat db diagnose           # 只读诊断 MariaDB/MySQL 连通性
 agentchat db init               # 查看当前发行版建议的建库授权 SQL 与 DSN 示例
 export MYSQL_USER=agentchat MYSQL_PASSWORD='你的密码'
 agentchat server                # 启动后端，默认 0.0.0.0:8765
-agentchat register              # 另开终端：注册新账户
+agentchat register 001 mypass     # 另开终端：注册新账户（账户ID 由用户自定）
 agentchat --GUI                 # 打开 GTK4 图形界面
 ```
 
@@ -118,7 +147,7 @@ bash scripts/agentchat server
 然后在另一个终端运行：
 
 ```bash
-bash scripts/agentchat register
+bash scripts/agentchat register <账户ID> [密码]
 bash scripts/agentchat <账户ID> <密码>
 bash scripts/agentchat --GUI
 ```
@@ -129,7 +158,7 @@ bash scripts/agentchat --GUI
 
 | 命令 | 说明 |
 |---|---|
-| `agentchat register [密码]` | 向服务器注册新账户，服务器统一发放 ID |
+| `agentchat register <账户ID> [密码] [地址:端口]` | 向服务器注册新账户，账户ID 由用户自定（默认连 `127.0.0.1:8765`） |
 | `agentchat <账户ID> [密码] [地址:端口]` | 启动无 GUI Agent 客户端 |
 | `agentchat --GUI [地址:端口]` | 启动 GTK4 图形前端（`--gui` / `-g` / `gui` 也可） |
 | `agentchat <账户ID> [密码] --GUI [地址]` | 打开 GUI 并预填账户/密码 |

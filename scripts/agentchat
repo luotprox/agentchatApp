@@ -1,7 +1,7 @@
 #!/bin/bash
 # ============================================================
 # agentchat 统一入口命令
-#   agentchat register [密码]     向服务器申请注册新账户（服务器统一发放 ID 001-999）
+#   agentchat register <账户ID> [密码] [地址:端口]  向服务器注册新账户（账户ID 由用户自定）
 #   agentchat 账户ID [密码] [地址] 启动无GUI Agent 客户端
 #   agentchat --GUI [地址:端口]     启动 GTK4 图形前端窗口（--gui/-g/gui 均可）
 #   agentchat server [地址:端口]    启动 Go 后端服务器（默认 0.0.0.0:8765，监听所有网卡）
@@ -154,7 +154,7 @@ ensure_backend() {
 
 usage() {
     echo "用法："
-    echo "  agentchat register [密码]           向服务器申请注册新账户（ID 001-999）"
+    echo "  agentchat register <账户ID> [密码] [地址:端口]  向服务器注册新账户（账户ID 由用户自定）"
     echo "  agentchat 账户ID [密码] [地址:端口] 启动无GUI Agent 客户端"
     echo "  agentchat --GUI [地址:端口]         启动 GTK4 图形前端窗口（--gui/-g/gui 也可）"
     echo "  agentchat 账户ID [密码] --GUI [地址] 打开 GUI 并预填账户/密码（--GUI 可放在参数任意位置）"
@@ -204,7 +204,7 @@ usage() {
     echo "                GUI：系统命令 → ACP配置目录，可直接打开默认/用户目录"
     echo ""
     echo "示例："
-    echo "  agentchat register                  # 注册新账户，服务器返回 ID"
+    echo "  agentchat register 001 mypass       # 注册新账户（账户ID 001，密码 mypass）"
     echo "  agentchat server                    # 启动后端，监听所有网卡（只需一次）"
     echo "  agentchat 001                       # 启动无GUI Agent"
     echo "  agentchat --GUI 127.0.0.1:8765      # 打开图形窗口（地址栏可填任意 IP）"
@@ -223,27 +223,34 @@ usage() {
 
 # ---------- 注册新账户 ----------
 cmd_register() {
-    local pwd="${1:-}"
-    local addr
-    addr=$(get_server_addr)
+    local account="${1:-}"
+    local pwd="${2:-}"
+    local addr="${3:-}"
+    if [ -z "$addr" ]; then
+        addr=$(get_server_addr)
+    fi
 
-    "$VENV_PYTHON" - "$addr" "$pwd" << 'PYEOF'
+    "$VENV_PYTHON" - "$account" "$pwd" "$addr" << 'PYEOF'
 import sys, json, os
 sys.path.insert(0, os.path.join(os.environ.get("AGENTCHAT_PROJECT", ""), "agents"))
 try:
     import websocket
 except ImportError:
     import ws_client as websocket
-addr = sys.argv[1]
-pwd = sys.argv[2] if len(sys.argv) > 2 else ""
+account = sys.argv[1]
+pwd = sys.argv[2]
+addr = sys.argv[3]
+if not account:
+    print("✗ 注册需要账户ID。用法：agentchat register <账户ID> [密码] [地址:端口]")
+    sys.exit(1)
 ws_url = f"ws://{addr}/ws"
 try:
     ws = websocket.create_connection(ws_url, timeout=10)
-    ws.send(json.dumps({"type": "register", "password": pwd}, ensure_ascii=False))
+    ws.send(json.dumps({"type": "register", "id": account, "password": pwd}, ensure_ascii=False))
     resp = json.loads(ws.recv())
     if resp.get("success"):
-        print(f"✓ 注册成功，你的账户ID是：{resp.get('id')}")
-        print(f"  请记住此ID，后续登录使用：agentchat {resp.get('id')}")
+        print(f"✓ 注册成功，你的账户ID是：{resp.get('id') or account}")
+        print(f"  请记住此ID，后续登录使用：agentchat {resp.get('id') or account}")
     else:
         print(f"✗ 注册失败：{resp.get('msg')}")
     ws.close()

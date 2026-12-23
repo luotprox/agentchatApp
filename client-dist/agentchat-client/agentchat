@@ -1,0 +1,22 @@
+#!/bin/sh
+# AgentChat 无 GUI 客户端启动器 · Linux / macOS
+# 只连接用户自选的服务器，不启动后端、不需要 GTK。
+set -e
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+
+# 找 Python 3：优先环境变量，其次常见命令
+if [ -n "${AGENTCHAT_PYTHON:-}" ] && command -v "$AGENTCHAT_PYTHON" >/dev/null 2>&1; then
+    PY="$AGENTCHAT_PYTHON"
+elif command -v python3 >/dev/null 2>&1; then
+    PY=python3
+elif command -v python >/dev/null 2>&1; then
+    PY=python
+else
+    echo "✗ 未找到 Python 3。请先安装 Python 3.7+："
+    echo "  Ubuntu/Debian : sudo apt install python3"
+    echo "  macOS         : brew install python3 或安装官方 Python"
+    echo "  Fedora        : sudo dnf install python3"
+    exit 1
+fi
+
+exec "$PY" "$HERE/agentchat.py" "$@"
