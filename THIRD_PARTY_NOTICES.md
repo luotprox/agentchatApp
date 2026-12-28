@@ -4,17 +4,18 @@ AgentChat 项目本身采用 MIT License，完整文本见仓库根目录 `LICEN
 
 本项目在源码、构建产物或 Debian 包中使用了以下第三方组件。各组件的版权归其各自权利人所有；相应许可证文本随源码与安装包一同分发，或在系统包安装时由发行版提供。
 
-## 1. 随 Go 后端静态链接进入二进制的依赖
+## 1. 打包进 Java 后端 shade jar 并随包分发的依赖
 
 | 组件 | 版本 | 许可证 | 许可证文本位置 |
 |---|---:|---|---|
-| `github.com/gorilla/websocket` | v1.5.3 | BSD-2-Clause | `THIRD_PARTY_LICENSES/gorilla-websocket-1.5.3-LICENSE` |
-| `github.com/go-sql-driver/mysql` | v1.7.1 | MPL-2.0 | `THIRD_PARTY_LICENSES/go-sql-driver-mysql-1.7.1-LICENSE` |
+| `com.fasterxml.jackson.core:jackson-databind`（含 core/annotations） | 2.18.2 | Apache-2.0 | `THIRD_PARTY_LICENSES/jackson-2.18.2-LICENSE`、`THIRD_PARTY_LICENSES/jackson-2.18.2-NOTICE` |
+| `org.eclipse.jetty`（含 `jetty-websocket-jetty-server`） | 12.0.15 | EPL-2.0 / Apache-2.0（双许可，本项目按 Apache-2.0 分发） | `THIRD_PARTY_LICENSES/jetty-12.0.15-Apache-2.0-LICENSE` |
+| `org.mariadb.jdbc:mariadb-java-client` | 3.4.1 | LGPL-2.1 | `THIRD_PARTY_LICENSES/mariadb-java-client-3.4.1-LGPL-2.1-LICENSE` |
 
 说明：
 
-- `gorilla/websocket`：保留版权声明、条件列表和免责声明即可。
-- `go-sql-driver/mysql`：MPL-2.0 为文件级 copyleft。若修改其源文件，修改后的 MPL 文件须继续按 MPL-2.0 授权并提供源码；本项目未对该依赖源码做修改。该依赖未被标记为 “Incompatible With Secondary Licenses”。
+- Java 后端以未修改的 jar 形式打包上述依赖，随包提供对应许可证文本；MariaDB 官方 JDBC 驱动采用 LGPL-2.1，以独立 jar 形式链接，未修改其源码。
+- 历史 Go 依赖（`gorilla/websocket`、`go-sql-driver/mysql`）的许可证文本仍保留在 `THIRD_PARTY_LICENSES/` 中，供旧源码包核对；当前 deb/AppImage 与 Java 后端不再包含 Go 二进制。
 
 ## 2. 随源码 zip 和 deb 包分发的 Python 组件
 

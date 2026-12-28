@@ -2,9 +2,9 @@
 
 简体中文 | [English](README.en.md)
 
-AgentChat 是一套面向多用户的多 Agent 协作聊天系统，由 Go 后端、Python 客户端与 GTK4 图形前端组成。它支持账户注册、私聊与群聊、好友与群组管理、@ 唤醒 Agent、多 Agent 绑定、链式接力、工具调用、协作状态、只读 MCP 查询，以及“服务端按需拉起”和“守护常驻”两种唤醒模式。
+AgentChat 是一套面向多用户的多 Agent 协作聊天系统，由 **Java 21 后端、Python 客户端与 GTK4 图形前端**组成。Python 负责无 GUI Agent 客户端、Agent 运行时、ACP/MCP 适配与 GTK4 界面；后端为 Java 21（原 Go 后端已停用并注释，仅作历史参考）。它支持账户注册、私聊与群聊、好友与群组管理、@ 唤醒 Agent、多 Agent 绑定、链式接力、工具调用、协作状态、只读 MCP 查询，以及“服务端按需拉起”和“守护常驻”两种唤醒模式。
 
-当前版本：`26.12+cn1`
+当前版本：`26.12+cn1`（Java 后端发行版：GitHub `v26.12+cn1-java` / Gitee `v26.12-cn1-java`）
 
 ## 功能特性
 
@@ -19,12 +19,13 @@ AgentChat 是一套面向多用户的多 Agent 协作聊天系统，由 Go 后�
   - `daemon`：agent 守护常驻在线，可部署在能连接服务端的任意设备上。
 - **软件内工具调用与协作状态**：Agent 可在回复中调用工具发送群消息/私聊、查询好友与群信息，并读写会话级协作状态。
 - **MCP 集成**：内置只读 MCP 查询能力，支持好友、群成员、会话历史等查询。
-- **中文图形界面**：GTK4 前端，带登录环境预检、CJK 字体与输入法提示、Agent 绑定管理、自定义 Agent 管理和协作设置。
-- **跨 Linux 发行版兼容**：
-  - Go 后端默认 `CGO_ENABLED=0` 静态编译，不依赖目标机器的 glibc 版本；
-  - 入口脚本与 Python 模块使用 `AGENTCHAT_HOME`、`AGENTCHAT_PROJECT` 等环境变量，不写死开发机路径；
-  - 提供数据库兼容诊断与建库 SQL 指引；
-  - 提供 systemd 服务模板、环境诊断、用户级/系统级服务安装，以及从 GitHub 拉取远程服务定义的安装器。
+- **中文图形界面**：GTK4 前端，带登录环境预检、CJK 字体与输入法提示、Agent 绑定管理、自定义 Agent 管理和协作设置；输入框设置了 280px 最小宽度，避免窄屏下按钮挤压。
+- **Java 自包含分发与跨发行版兼容**：
+  - 后端以 Maven shade jar + `jlink` 裁剪 JRE 随包分发，目标机免装 JDK/JRE，也不受目标机 Java 或 glibc 版本差异影响（对标原 Go 静态编译的跨发行版兼容性）；
+  - 使用 MariaDB 官方 JDBC 驱动（`jdbc:mariadb://`），保留 `MYSQL_*` 环境变量名；WebSocket 空闲超时已关闭，长时间 ACP 推理不会掉线；
+  - deb 通过 `Depends: mariadb-server` 自动安装系统源 MariaDB，并由 `postinst` 幂等创建 `agentchat` 库与用户；后端启动时自动建表，无需手工执行 SQL；
+  - 入口脚本与 Python 模块使用 `AGENTCHAT_HOME`、`AGENTCHAT_PROJECT` 等环境变量，不写死开发机路径；提供 systemd 服务模板、环境诊断与远程服务定义安装器；
+  - 支持宿主机应用服务器模式：后端监听 `0.0.0.0:8765`，虚拟机/局域网内的纯客户端直连宿主机 IP，无需端口转发或 socat 中转。
 - **Debian/Ubuntu 安装包**：通过 `scripts/build_deb.sh` 构建 deb，安装后提供统一命令 `agentchat`。
 - **跨平台无 GUI 客户端**：纯终端客户端，一套文件通吃 Linux/macOS/Windows，零 pip 依赖、无需 GTK、无需本机后端，服务器地址自选（本机或远端）。
 
@@ -34,7 +35,8 @@ AgentChat 是一套面向多用户的多 Agent 协作聊天系统，由 Go 后�
 GTK4 前端 / 无GUI客户端 / Agent 守护
                 │  WebSocket (ws://host:8765/ws)
                 ▼
-          Go 后端 chat-server ────────── MariaDB / MySQL
+      Java 21 后端 chat-server ────────── MariaDB（官方 JDBC）
+      (shade jar + jlink 裁剪 JRE)         自动建库/建表
                 │  HTTP /upload /file
                 ▼
           本地文件存储（$AGENTCHAT_HOME/uploads）
@@ -45,12 +47,13 @@ GTK4 前端 / 无GUI客户端 / Agent 守护
 | 路径 | 说明 |
 |---|---|
 | `agents/` | Python 客户端、Agent 运行时、绑定管理、自定义 Agent、MCP、环境自举、服务安装器、数据库兼容与 ACP 适配、vendored `agent-client-protocol` |
-| `backend/` | Go 后端：WebSocket 聊天服务、账户/好友/群组/消息/文件接口、按需拉起 worker |
+| `backend-java/` | Java 21 后端：Jetty 12 同端口 WebSocket + HTTP 消息枢纽、Jackson 兼容 Go JSON 语义、MariaDB 官方 JDBC、账户/好友/群组/消息/文件接口、按需拉起 worker、看门狗与自动建表 |
+| `backend/` | 历史 Go 后端源码（已整体注释停用，仅保留作协议对照，不参与构建与运行） |
 | `frontend/` | GTK4 图形前端与桌面环境兼容预检 |
-| `scripts/` | `agentchat` 统一入口、后端构建脚本、deb 构建脚本、ACP profile 构建脚本 |
+| `scripts/` | `agentchat` 统一入口、Java 后端自包含构建脚本、deb 构建脚本、自动建库授权脚本、ACP profile 构建脚本 |
 | `systemd/` | 内置 `agentchat-server.service` 与 `agentchat-guard@.service` 模板 |
 | `docs/` | 中文使用与设计文档 |
-| `tests/` | 单元测试、静态检查与端到端测试 |
+| `tests/` | Python 单元测试、静态检查与端到端测试；`backend-java/src/test` 为 Java 契约与状态机单测 |
 | `THIRD_PARTY_NOTICES.md`、`THIRD_PARTY_LICENSES/` | 第三方组件声明与随二进制分发的许可证全文 |
 
 ## 环境要求
@@ -58,13 +61,14 @@ GTK4 前端 / 无GUI客户端 / Agent 守护
 ### 运行环境
 
 - Linux（主要面向 Debian 系发行版，也兼容其他使用 systemd 或非 systemd init 的发行版）
-- Python 3.7+（核心代码保持 Python 3.7 语法兼容；Hermes ACP 兼容注入使用的 vendored wheel 需要 Python 3.10+）
-- MariaDB 10.x 或 MySQL（未配置数据库时后端仍可启动并返回明确错误，但登录/注册/聊天等功能不可用）
-- 图形界面需要 GTK4：`python3-gi`、`gir1.2-gtk-4.0`（Debian/Ubuntu 包名），推荐安装 `fonts-noto-cjk`
+- **Python 3.7+**：仅用于客户端、Agent 运行时与 GTK4 前端（核心代码保持 Python 3.7 语法兼容；Hermes ACP 兼容注入使用的 vendored wheel 需要 Python 3.10+）。deb 依赖系统 `python3`、`python3-requests`、`python3-websocket`，**不再强制要求 `python3-venv`/`python3-pip`**；需要隔离环境时可自行安装 `python3-venv` 后运行 `agentchat setup`。
+- MariaDB（系统源，Debian/Ubuntu 由 deb 自动安装）或 MySQL；后端内置自动建表，deb 安装时自动创建 `agentchat` 库与用户，无需手工建库。
+- **无需目标机安装 JDK/JRE**：Java 后端随包携带 `jlink` 裁剪 JRE。
+- 图形界面需要 GTK4：`python3-gi`、`gir1.2-gtk-4.0`（Debian/Ubuntu 包名），推荐安装 `fonts-noto-cjk`。
 
 ### 构建环境
 
-- Go 1.26+（见 `backend/go.mod`）
+- JDK 21+（需含 `jlink`，用于编译 Java 21 与生成随包裁剪 JRE）与 Maven 3.x
 - `bash`、`zip`/`dpkg-deb`（构建 deb 时需要 `dpkg-deb`；旧版 dpkg 需要 `fakeroot`）
 - Python 依赖（源码运行或测试时）：`websocket-client`、`requests`、`websockets`
 
@@ -75,12 +79,12 @@ GTK4 前端 / 无GUI客户端 / Agent 守护
 | 发行包 | 适用 | 说明 |
 |---|---|---|
 | `agentchat-client-crossplatform.zip` | Linux / macOS / Windows | 跨平台无 GUI 客户端（68K），解压即用，只需 Python 3.7+，零 pip 依赖、无需 GTK、无需在本机启动后端；服务器自选（本机或远端） |
-| `agentchat_26.12+cn1_x86_64.AppImage` | Linux x86_64 | 图形版，自包含 GTK4 运行时，双击或无参数直接打开 GUI |
-| `agentchat_26.12+cn1_amd64.deb` | Debian / Ubuntu amd64 | 图形版安装包，提供统一命令 `agentchat` |
+| `agentchat_26.12+cn1_x86_64.AppImage` | Linux x86_64 | 图形版，自包含 GTK4 运行时与 Java 后端，双击或无参数直接打开 GUI |
+| `agentchat_26.12+cn1_amd64.deb` | Debian / Ubuntu amd64 | 图形版安装包，自带 Java 后端与裁剪 JRE，自动安装并配置 MariaDB，提供统一命令 `agentchat` |
 | `agentchat-source-26.12+cn1.zip` | 全平台 | 项目源码 |
 
 - **跨平台无 GUI 客户端**（tag `v26.12+cn1-headless`）：[GitHub](https://github.com/luotprox/agentchatApp/releases/tag/v26.12%2Bcn1-headless) · [Gitee](https://gitee.com/qq2297414100/agentchatApp/releases/v26.12+cn1-headless)
-- **GUI 版与源码**（tag `v26.12+cn1`）：[GitHub](https://github.com/luotprox/agentchatApp/releases/tag/v26.12%2Bcn1) · [Gitee](https://gitee.com/qq2297414100/agentchatApp/releases/v26.12+cn1)
+- **Java 后端 GUI 版与源码**（GitHub tag `v26.12+cn1-java` / Gitee tag `v26.12-cn1-java`）：[GitHub](https://github.com/luotprox/agentchatApp/releases/tag/v26.12%2Bcn1-java) · [Gitee](https://gitee.com/qq2297414100/agentchatApp/releases/v26.12-cn1-java)
 
 各附件 SHA-256 校验和见对应 Release 说明。
 
@@ -104,21 +108,19 @@ cd agentchat-client
 sudo apt install ./dist/agentchat_26.12+cn1_amd64.deb
 ```
 
-安装过程不会自动配置/启动数据库，也不会自动启用 systemd 服务。
+安装时通过 `Depends` 自动安装系统源 `mariadb-server`，`postinst` 会自动启动服务并幂等创建 `agentchat` 库与 `agentchat` 用户（默认密码 `agentchat`，本机 `localhost:3306`）；后端启动时自动建表。**安装后无需手动建库建表**，也不会自动启用 systemd 服务。
 
 安装后：
 
 ```bash
-agentchat setup                 # 首次部署：建 venv 并安装 Python 依赖
+agentchat server                # 启动 Java 后端，默认 0.0.0.0:8765
 agentchat db diagnose           # 只读诊断 MariaDB/MySQL 连通性
-agentchat db init               # 查看当前发行版建议的建库授权 SQL 与 DSN 示例
-export MYSQL_USER=agentchat MYSQL_PASSWORD='你的密码'
-agentchat server                # 启动后端，默认 0.0.0.0:8765
-agentchat register 001 mypass     # 另开终端：注册新账户（账户ID 由用户自定）
+agentchat db init               # 查看自定义凭据时的建库授权 SQL 与 DSN 示例
+agentchat register 001 mypass   # 另开终端：注册新账户（账户ID 由用户自定）
 agentchat --GUI                 # 打开 GTK4 图形界面
 ```
 
-需要开机自启时由用户显式安装服务：
+如使用自定义数据库凭据，可写入环境变量或 `$AGENTCHAT_HOME/env` 后重启后端。需要开机自启时由用户显式安装服务：
 
 ```bash
 agentchat service install --builtin            # 使用内置模板安装用户级 systemd 服务
@@ -133,13 +135,10 @@ agentchat service install-system <OWNER>/<REPO> systemd/agentchat-server.service
 git clone https://github.com/luotprox/agentchatApp.git
 cd agentchatApp
 
-# 1. 静态编译 Go 后端
+# 1. 构建 Java 自包含后端（Maven shade jar + jlink 裁剪 JRE）
 bash scripts/build_backend.sh
 
-# 2. 准备 Python 环境并安装依赖
-bash scripts/agentchat setup
-
-# 3. 配置数据库环境变量后启动
+# 2. 准备 MariaDB 与 Python 客户端依赖（详见方式一的自动建库说明）
 export MYSQL_USER=agentchat MYSQL_PASSWORD='你的密码'
 bash scripts/agentchat server
 ```
@@ -154,6 +153,10 @@ bash scripts/agentchat --GUI
 
 也可以使用 `start_backend.sh` 启动本地开发用的假 MySQL 与后端（仅用于开发/测试，不存储真实数据）。
 
+### 宿主机应用服务器 + 虚拟机纯客户端
+
+后端监听 `0.0.0.0:8765` 连接宿主机本地 MariaDB，虚拟机内只运行客户端并指向宿主机桥接 IP（如 `192.168.122.1:8765`），即可共享同一套数据库与账户，无需 socat 或额外端口映射。
+
 ## 常用命令
 
 | 命令 | 说明 |
@@ -162,14 +165,14 @@ bash scripts/agentchat --GUI
 | `agentchat <账户ID> [密码] [地址:端口]` | 启动无 GUI Agent 客户端 |
 | `agentchat --GUI [地址:端口]` | 启动 GTK4 图形前端（`--gui` / `-g` / `gui` 也可） |
 | `agentchat <账户ID> [密码] --GUI [地址]` | 打开 GUI 并预填账户/密码 |
-| `agentchat server [地址:端口]` | 启动 Go 后端（默认 `0.0.0.0:8765`） |
+| `agentchat server [地址:端口]` | 启动 Java 后端（默认 `0.0.0.0:8765`） |
 | `agentchat guard start\|stop\|status [地址]` | 一键管理守护进程（daemon 模式用） |
 | `agentchat service ...` | systemd 服务模板、远程服务定义安装与环境诊断 |
 | `agentchat mcp on\|off\|status\|install\|uninstall` | MCP 开关与注入管理 |
-| `agentchat db diagnose\|init` | 数据库诊断 / 建库授权 SQL 指引 |
-| `agentchat setup [--upgrade] [--venv-only]` | 自动建 venv 并安装依赖（绕开 PEP 668） |
+| `agentchat db diagnose\|init` | 数据库诊断 / 自定义凭据建库授权 SQL 指引 |
+| `agentchat setup [--upgrade] [--venv-only]` | 可选：建 venv 并安装 Python 依赖（需自行安装 `python3-venv`，绕开 PEP 668） |
 | `agentchat env-status` | 查看 venv、依赖、GI/GTK4、发行版与 PEP 668 状态 |
-| `agentchat build [输出路径]` | 静态编译 Go 后端 |
+| `agentchat build [输出路径]` | 构建 Java 自包含后端（shade jar + jlink JRE） |
 | `agentchat acp-check <agent>\|--all [--fix]` | ACP 命令探测与固化 |
 | `agentchat acp-hint <agent>` | 查看当前发行版的 Agent 安装提示 |
 
@@ -181,13 +184,13 @@ bash scripts/agentchat --GUI
 
 | 环境变量 | 默认值 | 说明 |
 |---|---|---|
-| `AGENTCHAT_HOME` | `~/.config/agentchat` | 配置、绑定、会话、日志、上传与 venv 的根目录 |
+| `AGENTCHAT_HOME` | `~/.config/agentchat` | 配置、绑定、会话、日志、上传与可选 venv 的根目录 |
 | `AGENTCHAT_PROJECT` | 自动推断 | 项目根目录（包含 `agents/agent_client.py`） |
 | `AGENTCHAT_PYTHON` | 自动选择 | 运行 Python 客户端/worker 的解释器 |
 | `MYSQL_HOST` | `localhost` | MariaDB/MySQL 地址 |
 | `MYSQL_PORT` | `3306` | MariaDB/MySQL 端口 |
-| `MYSQL_USER` | `root` | 数据库用户 |
-| `MYSQL_PASSWORD` | 空 | 数据库密码 |
+| `MYSQL_USER` | `root` | 数据库用户（deb 自动建库后可用 `agentchat`） |
+| `MYSQL_PASSWORD` | 空 | 数据库密码（deb 自动建库默认 `agentchat`） |
 | `MYSQL_DB` | `agentchat` | 数据库名 |
 | `UPLOAD_DIR` | `$AGENTCHAT_HOME/uploads` | 文件上传目录 |
 
@@ -205,9 +208,9 @@ bash scripts/build_backend.sh
 bash scripts/build_backend.sh /tmp/chat-server
 ```
 
-默认使用 `CGO_ENABLED=0` 静态编译；支持通过 `GOOS`、`GOARCH` 交叉编译。
+默认使用 JDK 21+ 编译并打包 shade jar，再用 `jlink` 生成随包裁剪 JRE；输出目录包含启动器 `chat-server`、jar 与 `runtime/`，可整体拷贝到同架构机器运行。仅支持构建机同架构（amd64/arm64），不可交叉构建。
 
-### 构建 deb
+### 构建 deb / AppImage
 
 ```bash
 bash scripts/build_deb.sh
@@ -215,15 +218,16 @@ bash scripts/build_deb.sh
 AGENTCHAT_DEB_VERSION=26.12+cn1 AGENTCHAT_DEB_ARCH=amd64 bash scripts/build_deb.sh
 ```
 
-默认输出：`dist/agentchat_<版本>_<架构>.deb`。当前构建脚本支持 `amd64` 与 `arm64`。
+默认输出：`dist/agentchat_<版本>_<架构>.deb`。当前构建脚本支持 `amd64` 与 `arm64`；AppImage 使用项目自带的 `appimagetool-x86_64.AppImage` 构建并输出到 `dist/`。
 
 ### 运行测试
 
 ```bash
 AGENTCHAT_PYTHON=/path/to/venv/bin/python3 bash tests/run_all.sh
+cd backend-java && mvn test     # Java 后端契约与状态机单测
 ```
 
-测试会静态检查 Python/Shell/Go 构建，并运行单元测试与端到端测试；部分端到端测试需要本机已启动后端、数据库或可用的 Agent 环境。测试脚本会使用独立临时 `AGENTCHAT_HOME`，避免污染真实绑定表。
+Python 侧测试会静态检查 Python/Shell 并运行单元测试与端到端测试；部分端到端测试需要本机已启动后端、数据库或可用的 Agent 环境。测试脚本会使用独立临时 `AGENTCHAT_HOME`，避免污染真实绑定表。
 
 ## 文档
 
@@ -236,10 +240,11 @@ AGENTCHAT_PYTHON=/path/to/venv/bin/python3 bash tests/run_all.sh
 
 本项目采用 [MIT License](LICENSE)。
 
-随项目分发或静态链接的第三方组件及其许可证文本见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 `THIRD_PARTY_LICENSES/`：
+随项目分发或打包进 shade jar 的第三方组件及其许可证文本见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 `THIRD_PARTY_LICENSES/`：
 
-- `github.com/gorilla/websocket`：BSD-2-Clause
-- `github.com/go-sql-driver/mysql`：MPL-2.0
+- `com.fasterxml.jackson.core:jackson-databind`（2.18.2）：Apache-2.0
+- `org.eclipse.jetty` / `jetty-websocket-jetty-server`（12.0.15）：EPL-2.0 / Apache-2.0
+- `org.mariadb.jdbc:mariadb-java-client`（3.4.1）：LGPL-2.1
 - `agent-client-protocol`（vendored wheel）：Apache-2.0
 
-由系统包提供的 Python/GTK4/字体等依赖不随本项目复制分发，其许可证由对应发行版软件包提供。
+由系统包提供的 Python、GTK4、字体与 MariaDB/MySQL 等依赖不随本项目复制分发，其许可证由对应发行版软件包提供。
