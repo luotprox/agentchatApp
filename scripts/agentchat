@@ -4,7 +4,7 @@
 #   agentchat register <账户ID> [密码] [地址:端口]  向服务器注册新账户（账户ID 由用户自定）
 #   agentchat 账户ID [密码] [地址] 启动无GUI Agent 客户端
 #   agentchat --GUI [地址:端口]     启动 GTK4 图形前端窗口（--gui/-g/gui 均可）
-#   agentchat server [地址:端口]    启动 Go 后端服务器（默认 0.0.0.0:8765，监听所有网卡）
+#   agentchat server [地址:端口]    启动 Java 自包含后端服务器（默认 0.0.0.0:8765，监听所有网卡）
 #   agentchat --set-addr <地址:端口> 仅保存默认服务器地址
 # 说明：后端默认监听所有网卡，客户端填写框可用 127.0.0.1、本机真实 IP 或局域网 IP（不带端口时前端自动补 :8765）。
 # 在启动 GUI/无GUI 客户端前，会先确保后端 chat-server 已运行（监听目标端口），
@@ -74,7 +74,7 @@ HERMES_FIX="$PROJECT_ROOT/agents/fix_hermes_acp.py"
 ACP_PROFILE_BUILDER="$PROJECT_ROOT/scripts/build_acp_profiles.py"
 ACP_COMPAT="$PROJECT_ROOT/agents/acp_compat.py"
 GUI_CLIENT="$PROJECT_ROOT/frontend/chat_gui.py"
-BACKEND="$PROJECT_ROOT/backend/chat-server"
+BACKEND="$PROJECT_ROOT/backend-java/dist/chat-server"
 SERVICE_INSTALLER="$PROJECT_ROOT/agents/service_installer.py"
 MCP_SETUP="$PROJECT_ROOT/agents/mcp_setup.py"
 DB_COMPAT="$PROJECT_ROOT/agents/db_compat.py"
@@ -137,7 +137,6 @@ ensure_backend() {
     if (echo > /dev/tcp/"$host"/"$port") 2>/dev/null; then
         return 0
     fi
-    echo "后端未运行，正在启动 agentchat server $addr..."
     nohup bash "$SELF_PATH" server "$addr" >/dev/null 2>&1 &
     local waited=0
     while [ "$waited" -lt 150 ]; do
@@ -158,7 +157,7 @@ usage() {
     echo "  agentchat 账户ID [密码] [地址:端口] 启动无GUI Agent 客户端"
     echo "  agentchat --GUI [地址:端口]         启动 GTK4 图形前端窗口（--gui/-g/gui 也可）"
     echo "  agentchat 账户ID [密码] --GUI [地址] 打开 GUI 并预填账户/密码（--GUI 可放在参数任意位置）"
-    echo "  agentchat server [地址:端口]        启动 Go 后端服务器（默认 0.0.0.0:8765，监听所有网卡）"
+    echo "  agentchat server [地址:端口]        启动 Java 自包含后端服务器（默认 0.0.0.0:8765，监听所有网卡）"
     echo "  agentchat guard start|stop|status   一键管理守护进程（守护常驻模式用，为所有绑定账户起后台守护）"
     echo "  agentchat service <子命令>         systemd 服务定义安装器"
     echo "    软件层（随 deb 打包，和软件一同分发）："
@@ -177,7 +176,7 @@ usage() {
     echo "  agentchat mcp on|off|status           AgentChat MCP 默认开启；on/off 切换，status 查看（默认开）"
     echo "  agentchat mcp install|uninstall       显式注入/移除 MCP 条目（兼容旧写法）"
     echo "  agentchat db diagnose|init          MariaDB/MySQL 跨发行版诊断 / 建库授权 SQL 指引（只读，不自动建库）"
-    echo "  agentchat build [输出路径]          静态编译 Go 后端（CGO_ENABLED=0，不依赖任何发行版 glibc）"
+    echo "  agentchat build [输出目录]          构建 Java 自包含后端（shade jar + jlink 裁剪 JRE）"
     echo "  agentchat setup [--upgrade] [--venv-only]  自动建 venv 并安装依赖（首次部署/换机器先跑，绕开 PEP 668）"
     echo "  agentchat env-status                查看运行环境状态（venv/依赖/gi/发行版/PEP668）"
     echo "  agentchat --set-addr <地址:端口>    仅保存默认服务器地址"
@@ -305,6 +304,10 @@ cmd_server() {
     echo "$client_addr" > "$CONFIG_FILE"
 
     echo "后端监听地址: $addr （客户端可用 127.0.0.1 或本机真实 IP 连接）"
+    if [ ! -x "$BACKEND" ]; then
+        echo "未找到 Java 后端启动器：$BACKEND；请先运行 scripts/build_backend.sh 构建" >&2
+        return 1
+    fi
     exec "$BACKEND" "$addr"
 }
 
@@ -422,7 +425,7 @@ cmd_db() {
     exec python3 "$DB_COMPAT" "$@"
 }
 
-# ---------- Go 后端静态构建（跨发行版 glibc 兼容）----------
+# ---------- Java 后端自包含构建（shade jar + jlink 裁剪 JRE）----------
 cmd_build() {
     if [ ! -f "$BUILD_BACKEND" ]; then
         echo "未找到构建脚本：$BUILD_BACKEND"

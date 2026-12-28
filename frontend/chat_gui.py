@@ -1425,6 +1425,8 @@ class AgentChatGUI:
         self.input_entry = Gtk.Entry()
         self.input_entry.connect("activate", lambda e: self.do_send())
         # 输入框占据中间所有剩余空间，窗口缩放时自动伸缩，并把右侧按钮推到边缘
+        # 设置较大的最小宽度，避免同排按钮较多时把输入框挤压到点不到
+        self.input_entry.set_size_request(280, -1)
         self.input_entry.set_hexpand(True)
         self.input_entry.set_vexpand(False)
         bottom_box.append(self.input_entry)

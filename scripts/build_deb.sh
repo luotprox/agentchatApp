@@ -9,7 +9,8 @@
 #   AGENTCHAT_DEB_OUTPUT   输出路径（默认 dist/agentchat_<版本>_<架构>.deb）
 #
 # 约定：
-#   - 后端以 CGO_ENABLED=0 静态编译，不依赖目标机器 glibc 版本；
+#   - 后端为 Java 自包含产物（shade jar + jlink 裁剪 JRE），目标机免装 JDK；
+#     随包 JRE 为本机架构，仅支持构建机同架构（amd64/arm64 不可交叉构建）；
 #   - 不把测试、备份、日志、数据、上传文件打进包；
 #   - 安装时不自动安装/启用数据库或 systemd 服务，只安装程序与文档；
 #   - 使用 dpkg-deb --root-owner-group（旧版 dpkg 自动回退到 fakeroot）。
@@ -23,16 +24,20 @@ ARCH="${AGENTCHAT_DEB_ARCH:-$(dpkg --print-architecture 2>/dev/null || echo amd6
 OUT="${AGENTCHAT_DEB_OUTPUT:-$ROOT/dist/agentchat_${VERSION}_${ARCH}.deb}"
 STAGE="$ROOT/dist/deb"
 
+HOST_ARCH="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
 case "$ARCH" in
-    amd64) GOARCH="amd64" ;;
-    arm64) GOARCH="arm64" ;;
+    amd64|arm64) ;;
     *)
         echo "✗ 暂不支持该架构：$ARCH（当前构建脚本支持 amd64 / arm64）" >&2
         exit 2
         ;;
 esac
+if [ "$ARCH" != "$HOST_ARCH" ]; then
+    echo "✗ jlink 随包 JRE 为构建机本机架构（$HOST_ARCH），不能交叉构建 $ARCH；请在目标架构机器上构建" >&2
+    exit 2
+fi
 
-for cmd in dpkg-deb go install; do
+for cmd in dpkg-deb mvn install; do
     command -v "$cmd" >/dev/null 2>&1 || { echo "✗ 缺少构建工具：$cmd" >&2; exit 2; }
 done
 
@@ -42,18 +47,17 @@ if [ -d "$STAGE" ]; then
 fi
 mkdir -p "$STAGE/DEBIAN" \
          "$STAGE/usr/bin" \
-         "$STAGE/usr/share/agentchat/backend" \
+         "$STAGE/usr/share/agentchat/backend-java" \
          "$STAGE/usr/share/agentchat/agents" \
          "$STAGE/usr/share/agentchat/frontend" \
          "$STAGE/usr/share/agentchat/scripts" \
          "$STAGE/usr/share/agentchat/systemd" \
          "$STAGE/usr/share/doc/agentchat/docs"
 
-# ---------- 1. 静态编译 Go 后端（linux/$GOARCH）----------
-echo "=== 构建后端（CGO_ENABLED=0 linux/$GOARCH）==="
-GOOS=linux GOARCH="$GOARCH" CGO_ENABLED=0 \
-    bash "$ROOT/scripts/build_backend.sh" "$STAGE/usr/share/agentchat/backend/chat-server"
-chmod 0755 "$STAGE/usr/share/agentchat/backend/chat-server"
+# ---------- 1. 构建 Java 自包含后端（shade jar + jlink JRE + 启动器）----------
+echo "=== 构建后端（Java jar + jlink JRE，$ARCH）==="
+bash "$ROOT/scripts/build_backend.sh" "$STAGE/usr/share/agentchat/backend-java/dist"
+chmod 0755 "$STAGE/usr/share/agentchat/backend-java/dist/chat-server"
 
 # ---------- 2. 入口脚本与运行文件 ----------
 install -m 0755 "$ROOT/scripts/agentchat" "$STAGE/usr/bin/agentchat"
@@ -74,9 +78,10 @@ done
 install -m 0644 "$ROOT/frontend/chat_gui.py" "$STAGE/usr/share/agentchat/frontend/chat_gui.py"
 install -m 0644 "$ROOT/frontend/gui_compat.py" "$STAGE/usr/share/agentchat/frontend/gui_compat.py"
 
-# scripts：GUI/构建命令会按项目根寻找这两个脚本
+# scripts：GUI/构建命令会按项目根寻找这两个脚本，另附自动建库授权脚本
 install -m 0644 "$ROOT/scripts/build_acp_profiles.py" "$STAGE/usr/share/agentchat/scripts/build_acp_profiles.py"
 install -m 0755 "$ROOT/scripts/build_backend.sh" "$STAGE/usr/share/agentchat/scripts/build_backend.sh"
+install -m 0755 "$ROOT/scripts/setup_db.sh" "$STAGE/usr/share/agentchat/scripts/setup_db.sh"
 
 # systemd 内置模板（仅安装为模板，不自动写入 /etc 或启用）
 install -m 0644 "$ROOT/systemd/agentchat-guard@.service" "$STAGE/usr/share/agentchat/systemd/agentchat-guard@.service"
@@ -88,7 +93,7 @@ for doc in "$ROOT"/docs/*.md; do
     install -m 0644 "$doc" "$STAGE/usr/share/doc/agentchat/docs/$(basename "$doc")"
 done
 
-# 许可证与第三方声明（MIT + 随静态二进制进入的 BSD/MPL 依赖）
+# 许可证与第三方声明（MIT + 随包 JRE/jar 进入的 BSD/MPL/Apache 依赖）
 install -m 0644 "$ROOT/LICENSE" "$STAGE/usr/share/doc/agentchat/LICENSE"
 install -m 0644 "$ROOT/LICENSE" "$STAGE/usr/share/doc/agentchat/copyright"
 install -m 0644 "$ROOT/THIRD_PARTY_NOTICES.md" "$STAGE/usr/share/doc/agentchat/THIRD_PARTY_NOTICES.md"
@@ -101,21 +106,25 @@ done
 cat > "$STAGE/usr/share/doc/agentchat/README.md" <<'EOF'
 # AgentChat 中文版（Debian/Ubuntu 安装包）
 
-AgentChat 是一套面向多用户的多 Agent 协作聊天系统，由 Go 后端、Python
+AgentChat 是一套面向多用户的多 Agent 协作聊天系统，由 Java 后端、Python
 客户端与 GTK4 图形前端组成。支持账户注册、私聊与群聊、@ 唤醒 Agent、
 多 Agent 绑定与链式接力（最多 12 跳），并提供工具调用、只读 MCP 查询、
-在线状态广播、按需拉起与守护常驻两种模式。后端兼容 MySQL/MariaDB 并支持
-数据库诊断，客户端适配多种 Linux 发行版；内置 systemd 模板，也支持从
-GitHub 拉取服务定义安装用户级或系统级 systemd 服务。
+在线状态广播、按需拉起与守护常驻两种模式。后端连接 MariaDB/MySQL 并支持
+数据库诊断；Java 后端以 shade jar + jlink 裁剪 JRE 自包含分发，目标机免装
+JDK，也不受 Java/glibc 版本差异影响。内置 systemd 模板，也支持从 GitHub
+拉取服务定义安装用户级或系统级 systemd 服务。
 
 ## 安装后快速开始
 
 ```bash
-# 1. 启动后端（默认监听 0.0.0.0:8765；数据库需先按 db init 配置）
+# 0. 安装时已通过 Depends 自动安装 mariadb-server，并由 postinst 自动创建
+#    agentchat 库与 agentchat 用户（默认密码 agentchat，本机 localhost:3306）。
+#    如需自定义数据库凭据，可先写入环境变量或 ~/.config/agentchat/env。
+
+# 1. 启动后端（默认监听 0.0.0.0:8765，数据库已自动就绪）
+agentchat server
 agentchat db diagnose                 # 只读诊断 MariaDB/MySQL 连通性
 agentchat db init                     # 按当前发行版输出建库授权 SQL 与 DSN 示例
-export MYSQL_USER=agentchat MYSQL_PASSWORD='你的密码'   # 按需写入环境变量
-agentchat server
 
 # 2. 注册/登录账户（账户ID 由用户自定）
 agentchat register 001 mypass
@@ -131,15 +140,20 @@ agentchat --GUI
 ## 包内文件
 
 - `/usr/bin/agentchat`：统一入口命令
-- `/usr/share/agentchat/`：Go 后端（linux 静态二进制）、Python 客户端/前端/工具与内置 systemd 模板
+- `/usr/share/agentchat/`：Java 自包含后端（`backend-java/dist/`：启动器 + jar + jlink JRE）、Python 客户端/前端/工具与内置 systemd 模板
 - `/usr/share/doc/agentchat/`：中文说明文档与各模块说明
 
 ## 运行依赖与说明
 
 - 本包依赖 `python3`、`python3-requests`、`python3-websocket`；
   图形界面推荐安装 `python3-gi`、`gir1.2-gtk-4.0`、`fonts-noto-cjk`。
-- 数据库（MariaDB/MySQL）不会在安装时自动配置或启动；未配置时后端仍可启动，
-  但登录、注册、聊天与文件记录接口会返回明确的"数据库不可用"提示，而不会崩溃。
+- 后端已自带 jlink JRE，无需 `python3-venv` / `python3-pip`；
+  如需用 pip 管理 Python 依赖，请按发行版另行安装。
+- 后端已随包携带 jlink 裁剪 JRE，**无需安装 JDK/JRE**；随包 JRE 为本机架构。
+- 数据库由 Depends 自动安装 `mariadb-server`（发行版源 11.8 LTS），安装时 postinst
+  会自动启动服务并幂等创建 `agentchat` 库与 `agentchat` 用户（默认密码 `agentchat`，
+  本机 `localhost:3306`）。若需连接远程或自定义凭据，可设 `MYSQL_*` 环境变量后重启后端；
+  未配置数据库时后端以降级模式启动，相关接口返回明确的"数据库不可用"提示。
 - 安装脚本不会自动安装/启用 systemd 服务。需要开机自启时由用户显式执行：
   `agentchat service install --builtin`（用户级）或先配置 GitHub 源后
   `agentchat service install-system`（系统级，自动按需 sudo）。
@@ -158,6 +172,9 @@ EOF
 chmod 0644 "$STAGE/usr/share/doc/agentchat/README.md"
 
 # ---------- 4. DEBIAN 控制信息 ----------
+# 注意：Recommends 不列 python3-venv / python3-pip——它们会级联拉起 python3.X-venv/dev，
+# 目标机 apt 索引过期时易因 security 源版本变动而 404，导致整个 apt install 事务回滚；
+# 后端已自带 jlink JRE，不需要它们，需要时用户可自行安装。
 INSTALLED_SIZE="$(du -sk "$STAGE/usr" | awk '{print $1}')"
 cat > "$STAGE/DEBIAN/control" <<EOF
 Package: agentchat
@@ -167,17 +184,16 @@ Priority: optional
 Architecture: ${ARCH}
 Maintainer: ltx <ltx@localhost>
 Installed-Size: ${INSTALLED_SIZE}
-Depends: python3 (>= 3.7), python3-requests, python3-websocket
-Recommends: python3-gi, gir1.2-gtk-4.0, fonts-noto-cjk, python3-venv, python3-pip
-Suggests: mariadb-server | default-mysql-server
+Depends: python3 (>= 3.7), python3-requests, python3-websocket, mariadb-server
+Recommends: python3-gi, gir1.2-gtk-4.0, fonts-noto-cjk
 Description: AgentChat 多用户多 Agent 协作聊天系统（中文版）
- AgentChat 是一套面向多用户的多 Agent 协作聊天系统，由 Go 后端、
+ AgentChat 是一套面向多用户的多 Agent 协作聊天系统，由 Java 后端、
  Python 客户端与 GTK4 图形前端组成。支持私聊与群聊、@ 唤醒 Agent、
  多 Agent 绑定、链式接力、只读 MCP 查询与按需/守护两种唤醒模式。
  .
  本包提供：
   - /usr/bin/agentchat 统一命令与 Python 运行组件
-  - /usr/share/agentchat/backend/chat-server（linux ${ARCH} 静态二进制）
+  - /usr/share/agentchat/backend-java/dist/（Java 自包含后端：启动器 + jar + jlink 裁剪 JRE，${ARCH}，免装 JDK）
   - 内置 systemd 服务模板（仅安装模板，不自动启用）
   - 中文使用说明与跨发行版兼容文档
 EOF
@@ -189,15 +205,21 @@ set -e
 if [ "$1" = "configure" ]; then
     echo "AgentChat 中文版已安装。"
     echo ""
+    # 自动建库授权：Depends 已保证 mariadb-server 安装完成，此处幂等创建 agentchat 库与用户
+    if [ -x /usr/share/agentchat/scripts/setup_db.sh ]; then
+        /usr/share/agentchat/scripts/setup_db.sh || true
+    fi
+    echo ""
     echo "快速开始："
-    echo "  agentchat db diagnose             # 只读诊断 MariaDB/MySQL（需先配置数据库）"
-    echo "  agentchat db init                 # 查看建库授权 SQL 与 DSN 示例"
-    echo "  agentchat server                  # 启动后端（默认 0.0.0.0:8765）"
+    echo "  agentchat server                  # 启动后端（默认 0.0.0.0:8765，数据库已自动就绪）"
     echo "  agentchat register 001 mypass     # 注册账户（账户ID 由用户自定）"
     echo "  agentchat --GUI                   # 打开 GTK4 图形界面（需推荐依赖）"
+    echo "  agentchat db diagnose             # 只读诊断 MariaDB/MySQL 连通性"
+    echo "  agentchat db init                 # 查看建库授权 SQL 与 DSN 示例"
     echo ""
-    echo "说明：安装过程不会自动配置/启动数据库，也不会自动启用 systemd 服务。"
-    echo "      需要开机自启时请显式执行：agentchat service install --builtin"
+    echo "说明：MariaDB 已随包依赖安装，并已自动创建 agentchat 库与 agentchat 用户；"
+    echo "      如需自定义数据库凭据，可设 MYSQL_* 环境变量后重启后端。"
+    echo "      安装不会自动启用 systemd 服务，需要开机自启请执行：agentchat service install --builtin"
     echo "      文档位置：/usr/share/doc/agentchat/README.md 与 docs/"
 fi
 

@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <groupId>cn.agentchat</groupId>
+  <artifactId>agentchat-server-java</artifactId>
+  <version>26.12.0-SNAPSHOT</version>
+  <name>AgentChat Java Backend</name>
+  <description>Byte-compatible Java reimplementation of the AgentChat Go backend</description>
+
+  <properties>
+    <!-- 方案第 9 节待决策点 2：JDK 21+（虚拟线程）。本机默认 java=17，构建需 JAVA_HOME 指向 JDK 25 -->
+    <maven.compiler.release>21</maven.compiler.release>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <jackson.version>2.18.2</jackson.version>
+  </properties>
+
+  <dependencies>
+    <!-- JSON：复刻 Go encoding/json 的 omitempty 语义 -->
+    <dependency>
+      <groupId>com.fasterxml.jackson.core</groupId>
+      <artifactId>jackson-databind</artifactId>
+      <version>${jackson.version}</version>
+    </dependency>
+    <!-- WebSocket + HTTP 同端口：Jetty 12 core embedded（方案第 9 节待决策点 3）。
+         选型修正：Java-WebSocket 的 WebSocketServer 只处理 WS Upgrade，无法在同一端口
+         提供 /upload 与 /file/ 两个 HTTP 路由，而协议契约要求三条路由共用 host:port，
+         故采用 Jetty 12 的 WebSocketUpgradeHandler + Handler 链。 -->
+    <dependency>
+      <groupId>org.eclipse.jetty.websocket</groupId>
+      <artifactId>jetty-websocket-jetty-server</artifactId>
+      <version>12.0.15</version>
+    </dependency>
+    <!-- JDBC：真实服务端是 MariaDB 10.11（沿用 MYSQL_* 环境变量名），
+         采用 MariaDB 官方驱动，并原生支持 MYSQL_SOCKET unix socket（localSocket）。 -->
+    <dependency>
+      <groupId>org.mariadb.jdbc</groupId>
+      <artifactId>mariadb-java-client</artifactId>
+      <version>3.4.1</version>
+    </dependency>
+    <!-- 测试：序列化字节级对照 -->
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <version>5.11.4</version>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <finalName>agentchat-server-java</finalName>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <version>3.13.0</version>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <version>3.5.2</version>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-shade-plugin</artifactId>
+        <version>3.6.0</version>
+        <executions>
+          <execution>
+            <phase>package</phase>
+            <goals><goal>shade</goal></goals>
+            <configuration>
+              <createDependencyReducedPom>false</createDependencyReducedPom>
+              <transformers>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
+                  <mainClass>cn.agentchat.server.Main</mainClass>
+                </transformer>
+              </transformers>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
+</project>
