@@ -10,6 +10,7 @@ import org.eclipse.jetty.websocket.server.WebSocketUpgradeHandler;
 import javax.sql.DataSource;
 import java.nio.file.Files;
 import java.nio.file.Paths;
+import java.time.Duration;
 import java.util.logging.Logger;
 
 /**
@@ -44,7 +45,13 @@ public final class Main {
         ContextHandler context = new ContextHandler("/");
         server.setHandler(context);
         WebSocketUpgradeHandler ws = WebSocketUpgradeHandler.from(server, context,
-                container -> container.addMapping("/ws", (req, resp, cb) -> new WsEndpoint(router, presence)));
+                container -> {
+                    // 对齐 Go gorilla/websocket：不设空闲超时。agent worker 走 ACP 推理
+                    // 常超过 30s（Jetty 默认值），期间无 WS 帧收发会被服务端主动断开，
+                    // 导致 worker 生成回复后发送失败（连接已关闭）。禁用空闲超时以保证慢回复可达。
+                    container.setIdleTimeout(Duration.ZERO);
+                    container.addMapping("/ws", (req, resp, cb) -> new WsEndpoint(router, presence));
+                });
         ws.setHandler(new HttpRoutes(cfg, ds));
         context.setHandler(ws);
 
