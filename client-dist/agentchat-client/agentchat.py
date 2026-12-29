@@ -16,7 +16,7 @@ AgentChat 无 GUI 客户端 · 跨平台入口
   agentchat.py --get-addr                       查看当前默认服务器地址
   agentchat.py --help                           帮助
 
-平台：Linux / macOS / Windows（只要有 Python 3.7+ 即可）
+平台：Linux / macOS / Windows（只要有 Python 3.10+ 即可）
 """
 
 import os

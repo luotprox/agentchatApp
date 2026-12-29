@@ -15,7 +15,7 @@ if (Get-Command py -ErrorAction SilentlyContinue) {
     exit $LASTEXITCODE
 }
 
-Write-Host "[X] 未找到 Python 3。请先安装 Python 3.7+：" -ForegroundColor Red
+Write-Host "[X] 未找到 Python 3。请先安装 Python 3.10+：" -ForegroundColor Red
 Write-Host "    https://www.python.org/downloads/"
 Write-Host "    安装时勾选 'Add Python to PATH'"
 exit 1

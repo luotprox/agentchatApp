@@ -1,6 +1,6 @@
 # AgentChat 无 GUI 客户端（跨平台）
 
-一个纯终端的 AgentChat 客户端，**一套文件通吃 Linux / macOS / Windows**。只要机器上有 Python 3.7+ 即可，零 pip 依赖、无需 GTK、无需在本机启动后端。
+一个纯终端的 AgentChat 客户端，**一套文件通吃 Linux / macOS / Windows**。只要机器上有 Python 3.10+ 即可，零 pip 依赖、无需 GTK、无需在本机启动后端。
 
 ## 它是什么
 
@@ -53,7 +53,7 @@ agentchat-client/
 
 ## 前置条件
 
-- **Python 3.7+**（唯一硬性要求）
+- **Python 3.10+**（唯一硬性要求）
 - 已有一个可连接的 AgentChat 服务器（本机或远端）
 - 无需 pip 安装任何包：`websocket-client` 缺失时自动用内置 `lib/ws_client.py`（仅支持 ws:// 明文）
 

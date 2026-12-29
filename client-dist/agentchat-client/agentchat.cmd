@@ -17,7 +17,7 @@ if %errorlevel%==0 (
     exit /b %errorlevel%
 )
 
-echo [X] 未找到 Python 3。请先安装 Python 3.7+：
+echo [X] 未找到 Python 3。请先安装 Python 3.10+：
 echo     https://www.python.org/downloads/
 echo     安装时勾选 "Add Python to PATH"
 exit /b 1
