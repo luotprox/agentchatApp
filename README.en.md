@@ -61,7 +61,7 @@ Main components:
 ### Runtime
 
 - Linux (primarily targeting Debian-based distributions; also compatible with other distributions using systemd or a non-systemd init)
-- **Python 3.7+**: only for the client, agent runtime, and GTK4 frontend (core code maintains Python 3.7 syntax compatibility; the vendored wheel used by Hermes ACP compatibility injection requires Python 3.10+). The deb depends on system `python3`, `python3-requests`, and `python3-websocket` and **no longer requires `python3-venv`/`python3-pip`**; for an isolated environment, install `python3-venv` yourself and run `agentchat setup`.
+- **Python 3.10+**: only for the client, agent runtime, and GTK4 frontend (the bundled `agent-client-protocol 0.9.0` wheel requires Python `>=3.10,<3.15`, the AppImage embeds Python 3.12, and Debian 12/Ubuntu 24.04 ship Python 3.11/3.12). The deb depends on system `python3 (>= 3.10)`, `python3-requests`, and `python3-websocket` and **no longer requires `python3-venv`/`python3-pip`**; for an isolated environment, install `python3-venv` yourself and run `agentchat setup`.
 - MariaDB (system packages, installed automatically by the deb on Debian/Ubuntu) or MySQL; the backend auto-creates tables, and the deb creates the `agentchat` database and user at install time, so no manual database setup is needed.
 - **No JDK/JRE on the target machine**: the backend bundles a `jlink` trimmed JRE.
 - GTK4 for the GUI: `python3-gi`, `gir1.2-gtk-4.0` (Debian/Ubuntu package names); installing `fonts-noto-cjk` is recommended.
@@ -78,7 +78,7 @@ Every release is published on both GitHub and Gitee — pick either one:
 
 | Package | Platform | Description |
 |---|---|---|
-| `agentchat-client-crossplatform.zip` | Linux / macOS / Windows | Cross-platform headless client (68K), unzip and run, needs only Python 3.7+, zero pip dependencies, no GTK or local backend required; user-selectable server (local or remote) |
+| `agentchat-client-crossplatform.zip` | Linux / macOS / Windows | Cross-platform headless client (68K), unzip and run, needs only Python 3.10+, zero pip dependencies, no GTK or local backend required; user-selectable server (local or remote) |
 | `agentchat_26.12+cn1_x86_64.AppImage` | Linux x86_64 | GUI edition, self-contained GTK4 runtime and Java backend, double-click or run with no arguments to open the GUI |
 | `agentchat_26.12+cn1_amd64.deb` | Debian / Ubuntu amd64 | GUI installation package, bundles the Java backend and trimmed JRE, installs and configures MariaDB automatically, provides the unified `agentchat` command |
 | `agentchat-source-26.12+cn1.zip` | All platforms | Project source code |

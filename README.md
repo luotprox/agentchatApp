@@ -61,7 +61,7 @@ GTK4 前端 / 无GUI客户端 / Agent 守护
 ### 运行环境
 
 - Linux（主要面向 Debian 系发行版，也兼容其他使用 systemd 或非 systemd init 的发行版）
-- **Python 3.7+**：仅用于客户端、Agent 运行时与 GTK4 前端（核心代码保持 Python 3.7 语法兼容；Hermes ACP 兼容注入使用的 vendored wheel 需要 Python 3.10+）。deb 依赖系统 `python3`、`python3-requests`、`python3-websocket`，**不再强制要求 `python3-venv`/`python3-pip`**；需要隔离环境时可自行安装 `python3-venv` 后运行 `agentchat setup`。
+- **Python 3.10+**：仅用于客户端、Agent 运行时与 GTK4 前端（随项目分发的 `agent-client-protocol 0.9.0` wheel 要求 Python `>=3.10,<3.15`，AppImage 内嵌 Python 3.12，Debian 12/Ubuntu 24.04 系统 Python 为 3.11/3.12）。deb 依赖系统 `python3 (>= 3.10)`、`python3-requests`、`python3-websocket`，**不再强制要求 `python3-venv`/`python3-pip`**；需要隔离环境时可自行安装 `python3-venv` 后运行 `agentchat setup`。
 - MariaDB（系统源，Debian/Ubuntu 由 deb 自动安装）或 MySQL；后端内置自动建表，deb 安装时自动创建 `agentchat` 库与用户，无需手工建库。
 - **无需目标机安装 JDK/JRE**：Java 后端随包携带 `jlink` 裁剪 JRE。
 - 图形界面需要 GTK4：`python3-gi`、`gir1.2-gtk-4.0`（Debian/Ubuntu 包名），推荐安装 `fonts-noto-cjk`。
@@ -78,7 +78,7 @@ GTK4 前端 / 无GUI客户端 / Agent 守护
 
 | 发行包 | 适用 | 说明 |
 |---|---|---|
-| `agentchat-client-crossplatform.zip` | Linux / macOS / Windows | 跨平台无 GUI 客户端（68K），解压即用，只需 Python 3.7+，零 pip 依赖、无需 GTK、无需在本机启动后端；服务器自选（本机或远端） |
+| `agentchat-client-crossplatform.zip` | Linux / macOS / Windows | 跨平台无 GUI 客户端（68K），解压即用，只需 Python 3.10+，零 pip 依赖、无需 GTK、无需在本机启动后端；服务器自选（本机或远端） |
 | `agentchat_26.12+cn1_x86_64.AppImage` | Linux x86_64 | 图形版，自包含 GTK4 运行时与 Java 后端，双击或无参数直接打开 GUI |
 | `agentchat_26.12+cn1_amd64.deb` | Debian / Ubuntu amd64 | 图形版安装包，自带 Java 后端与裁剪 JRE，自动安装并配置 MariaDB，提供统一命令 `agentchat` |
 | `agentchat-source-26.12+cn1.zip` | 全平台 | 项目源码 |

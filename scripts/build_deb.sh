@@ -184,7 +184,7 @@ Priority: optional
 Architecture: ${ARCH}
 Maintainer: ltx <ltx@localhost>
 Installed-Size: ${INSTALLED_SIZE}
-Depends: python3 (>= 3.7), python3-requests, python3-websocket, mariadb-server
+Depends: python3 (>= 3.10), python3-requests, python3-websocket, mariadb-server
 Recommends: python3-gi, gir1.2-gtk-4.0, fonts-noto-cjk
 Description: AgentChat 多用户多 Agent 协作聊天系统（中文版）
  AgentChat 是一套面向多用户的多 Agent 协作聊天系统，由 Java 后端、
