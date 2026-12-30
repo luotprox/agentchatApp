@@ -237,6 +237,7 @@ Python-side tests statically check Python/Shell and run unit and end-to-end test
 - [Remote service-definition installation (Chinese)](docs/远程服务定义安装说明.md)
 - [VM / LAN deployment and connection troubleshooting (Chinese)](docs/虚拟机部署与连接排障指南.md)
 - [Android client APK design spec (Chinese)](docs/Android客户端APK设计说明.md)
+- [Separated client / server builds (Chinese)](docs/客户端与服务端分离版本说明.md)
 
 ## License and Third-Party Notices
 
