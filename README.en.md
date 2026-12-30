@@ -89,6 +89,8 @@ Every release is published on both GitHub and Gitee — pick either one:
 | `agentchat-separated_26.12+cn1.zip` | All platforms | **Separated distribution bundle** (~183 MB): all 5 client/server packages above + guide + MD5/SHA256 checksums |
 | `agentchat-source-26.12+cn1.zip` | All platforms | Project source code |
 
+> Gitee limits a single release attachment to 100 MB, so the Gitee Release splits the bundle into `agentchat-separated_26.12+cn1.z01` / `.z02` / `.zip`. Put the three parts in one directory and run `zip -s 0 agentchat-separated_26.12+cn1.zip --out agentchat-separated-full.zip` to rebuild the full zip. The GitHub Release provides the complete single zip directly.
+
 > Client and server each ship as independent deb / AppImage builds for separate deployment: run the server on the host and install the client on VMs or other endpoints. See [Separated client / server builds (Chinese)](docs/客户端与服务端分离版本说明.md).
 
 - **Cross-platform headless client** (tag `v26.12+cn1-headless`): [GitHub](https://github.com/luotprox/agentchatApp/releases/tag/v26.12%2Bcn1-headless) · [Gitee](https://gitee.com/qq2297414100/agentchatApp/releases/v26.12+cn1-headless)

@@ -89,6 +89,8 @@ GTK4 前端 / 无GUI客户端 / Agent 守护
 | `agentchat-separated_26.12+cn1.zip` | 全平台 | **分离版整包分发**（~183 MB），含上面 5 个客户端/服务端包 + 说明 + MD5/SHA256 校验和 |
 | `agentchat-source-26.12+cn1.zip` | 全平台 | 项目源码 |
 
+> Gitee 单附件上限 100 MB，故 Gitee Release 提供整包的三个分卷 `agentchat-separated_26.12+cn1.z01` / `.z02` / `.zip`。下载到同一目录后执行 `zip -s 0 agentchat-separated_26.12+cn1.zip --out agentchat-separated-full.zip` 即可还原为完整单 zip；GitHub Release 直接提供完整单 zip。
+
 > 客户端与服务端各有独立的 deb / AppImage，可分开部署：服务端跑在宿主机，客户端装在虚拟机或任意终端。详见 [客户端与服务端分离版本说明](docs/客户端与服务端分离版本说明.md)。
 
 - **跨平台无 GUI 客户端**（tag `v26.12+cn1-headless`）：[GitHub](https://github.com/luotprox/agentchatApp/releases/tag/v26.12%2Bcn1-headless) · [Gitee](https://gitee.com/qq2297414100/agentchatApp/releases/v26.12+cn1-headless)
