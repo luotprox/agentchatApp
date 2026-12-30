@@ -1,9 +1,7 @@
 package cn.agentchat.android.viewmodel
 
 import android.app.Application
-import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -17,8 +15,6 @@ import cn.agentchat.android.protocol.Envelope
 import cn.agentchat.android.protocol.PendingItem
 import cn.agentchat.android.protocol.Req
 import cn.agentchat.android.protocol.ws
-import cn.agentchat.android.screen.ScreenShareController
-import cn.agentchat.android.screen.ScreenShareService
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -56,6 +52,7 @@ data class UiState(
     val shareId: String = "",
     val screenAgentId: String = "",
     val screenInterval: Int = 20,
+    val screenFrameCount: Int = 0,
 )
 
 /** 集中处理服务端 type 分发与 UI 状态。后端零改动，全部按 WsRouter.dispatch 的协议对接。 */
@@ -325,59 +322,33 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    // ---------------- 实时屏幕共享（系统锁屏凭证鉴权 + 独立 screen_frames 表） ----------------
+    // ---------------- 服务端屏幕共享（服务端机器锁屏口令鉴权 + 独立 screen_frames 表） ----------------
 
-    /** 已通过系统锁屏密码与 MediaProjection 授权：先向服务端申请 share_id，拿到后再抓帧。 */
-    private var pendingCapture: Pair<Int, Intent?>? = null
-
-    fun onScreenCaptureGranted(resultCode: Int, data: Intent?, agentId: String, intervalSec: Int) {
-        if (data == null || resultCode == 0) {
-            toast("未获得屏幕录制授权，已取消共享")
-            return
-        }
+    /** 输入服务端所在机器的系统锁屏密码，由服务端本机 PAM 校验并采集服务端画面。 */
+    fun startScreenShare(agentId: String, intervalSec: Int, password: String) {
         val st = _ui.value
-        val key = st.currentKey
-        if (key.isEmpty()) {
-            toast("请先打开一个会话")
+        if (!st.loggedIn || st.myId.isEmpty()) {
+            toast("请先登录")
             return
         }
-        val group = ConvKey.isGroup(key)
-        val peer = ConvKey.peer(key)
-        pendingCapture = resultCode to data
-        _ui.update { it.copy(screenAgentId = agentId, screenInterval = intervalSec) }
+        if (password.isEmpty()) {
+            toast("请输入服务端机器的系统锁屏密码")
+            return
+        }
+        // owner_id = target_id = 本人，画面来自服务端机器，不采集手机屏幕
+        _ui.update { it.copy(screenAgentId = agentId, screenInterval = intervalSec, screenFrameCount = 0) }
         send(
             ws(
                 Req.SCREEN_START,
                 "from" to st.myId,
-                "to" to peer,
-                "target_id" to peer,
-                "target_type" to if (group) "group" else "private",
+                "to" to st.myId,
+                "target_id" to st.myId,
+                "target_type" to "private",
                 "agent_id" to agentId,
                 "interval_sec" to intervalSec,
+                "password" to password,
             ),
         )
-    }
-
-    /** 收到 screen_start_result.success 后启动前台抓帧服务。 */
-    private fun startCaptureService(shareId: String) {
-        val pending = pendingCapture ?: return
-        pendingCapture = null
-        val (resultCode, data) = pending
-        val app = getApplication<Application>()
-        ScreenShareController.onFrame = { bytes, w, h -> sendScreenFrame(shareId, bytes, w, h) }
-        ScreenShareController.onStopped = {
-            _ui.update { it.copy(screenSharing = false, shareId = "") }
-        }
-        val intent = Intent(app, ScreenShareService::class.java).apply {
-            action = ScreenShareController.ACTION_START
-            putExtra(ScreenShareController.EXTRA_RESULT_CODE, resultCode)
-            putExtra(ScreenShareController.EXTRA_RESULT_DATA, data)
-            putExtra(ScreenShareController.EXTRA_INTERVAL_MS, 2000L) // 约 0.5 fps
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) app.startForegroundService(intent)
-        else app.startService(intent)
-        _ui.update { it.copy(screenSharing = true, shareId = shareId) }
-        toast("屏幕共享已开启：帧存独立表，30 天后自动清理")
     }
 
     fun stopScreenShare() {
@@ -385,27 +356,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (st.shareId.isNotEmpty()) {
             send(ws(Req.SCREEN_STOP, "from" to st.myId, "share_id" to st.shareId))
         }
-        pendingCapture = null
-        val app = getApplication<Application>()
-        runCatching {
-            app.startService(Intent(app, ScreenShareService::class.java).apply {
-                action = ScreenShareController.ACTION_STOP
-            })
-        }
-        ScreenShareController.sharing = false
         _ui.update { it.copy(screenSharing = false, shareId = "") }
-    }
-
-    private fun sendScreenFrame(shareId: String, bytes: ByteArray, width: Int, height: Int) {
-        val st = _ui.value
-        if (st.shareId != shareId || !ScreenShareController.sharing) return
-        viewModelScope.launch {
-            val name = "screen_${System.currentTimeMillis()}.jpg"
-            http.uploadScreenFrame(st.server, st.myId, shareId, name, width, height, bytes).fold(
-                onSuccess = { Unit }, // 服务端已落 screen_frames 并广播 screen_frame
-                onFailure = { toast("屏幕帧上传失败：${it.message}") },
-            )
-        }
     }
 
     fun downloadAndOpen(m: ChatMsg) {
@@ -561,8 +512,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             }
 
             "screen_start_result" -> {
-                if (e.success && e.shareId.isNotEmpty()) startCaptureService(e.shareId)
-                else toast(e.msg.ifEmpty { "开启屏幕共享失败" })
+                if (e.success && e.shareId.isNotEmpty()) {
+                    _ui.update { it.copy(screenSharing = true, shareId = e.shareId, screenFrameCount = 0) }
+                    toast("服务端屏幕共享已开启：帧存独立表，30 天后自动清理")
+                } else toast(e.msg.ifEmpty { "开启屏幕共享失败" })
             }
 
             "screen_stop_result" -> {
@@ -572,15 +525,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             "screen_session_notify", "screen_session_end" -> toast(e.msg.ifEmpty { e.content })
 
             "screen_frame" -> {
-                val st = _ui.value
-                val isGroup = e.targetType == "group" || (e.room.isNotEmpty() && e.room != "main")
-                val key = if (isGroup) {
-                    ConvKey.group(e.groupId.ifEmpty { e.room.ifEmpty { e.to } })
-                } else {
-                    val peer = if (e.from == st.myId) e.to else e.from
-                    ConvKey.private(peer)
-                }
-                if (key.isNotEmpty()) appendMessage(key, ChatMsg.from(e.raw))
+                // 帧只存独立 screen_frames 表，不写入任何聊天会话、不计未读；
+                // 仅在共享状态条累加帧数，避免把本人画面误表现为发给聊天对方。
+                _ui.update { it.copy(screenFrameCount = it.screenFrameCount + 1) }
             }
 
             "error" -> {

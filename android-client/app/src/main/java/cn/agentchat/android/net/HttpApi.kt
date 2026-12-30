@@ -48,38 +48,6 @@ class HttpApi(private val context: Context) {
             }
         }
 
-    /** 屏幕连拍帧：走独立 /screen/upload，落 screen_frames，不计聊天记录与未读。 */
-    suspend fun uploadScreenFrame(
-        server: String, myId: String, shareId: String, name: String,
-        width: Int, height: Int, bytes: ByteArray,
-    ): Result<UploadInfo> = withContext(Dispatchers.IO) {
-        runCatching {
-            val body = bytes.toRequestBody("image/jpeg".toMediaTypeOrNull())
-            val multipart = MultipartBody.Builder()
-                .setType(MultipartBody.FORM)
-                .addFormDataPart("file", name, body)
-                .build()
-            val url = "${ChatSocket.httpBase(server)}/screen/upload?from=${Uri.encode(myId)}" +
-                "&share_id=${Uri.encode(shareId)}&width=$width&height=$height"
-            val request = Request.Builder().url(url).post(multipart).build()
-            client.newCall(request).execute().use { resp ->
-                val text = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) error("HTTP ${resp.code}: $text")
-                val o = JSONObject(text)
-                if (!o.optBoolean("success", false)) error(o.optString("msg", "上传失败"))
-                UploadInfo(
-                    fileId = o.optString("file_id"),
-                    fileName = o.optString("file_name"),
-                    fileSize = o.optLong("file_size", 0L),
-                    fileType = o.optString("file_type", "image"),
-                    fileUrl = o.optString("file_url"),
-                    mimeType = o.optString("mime_type"),
-                    frameId = o.optLong("frame_id", 0L),
-                )
-            }
-        }
-    }
-
     private fun uploadBody(server: String, myId: String, name: String, body: RequestBody): UploadInfo {
         val multipart = MultipartBody.Builder()
             .setType(MultipartBody.FORM)

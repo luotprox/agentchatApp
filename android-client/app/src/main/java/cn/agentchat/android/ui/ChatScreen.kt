@@ -1,8 +1,5 @@
 package cn.agentchat.android.ui
 
-import android.app.Activity
-import android.content.Context
-import android.media.projection.MediaProjectionManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -49,8 +46,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import cn.agentchat.android.BackIcon
 import cn.agentchat.android.net.ChatSocket
@@ -72,46 +69,9 @@ fun ChatScreen(vm: ChatViewModel, ui: UiState, onBack: () -> Unit) {
     var mentionDialog by remember { mutableStateOf(false) }
     var previewUrl by remember { mutableStateOf("") }
     var shareDialog by remember { mutableStateOf(false) }
-    var selectedAgent by remember { mutableStateOf("") }
-    var intervalText by remember { mutableStateOf("20") }
 
-    val context = LocalContext.current
     val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) vm.sendFile(key, uri)
-    }
-    // 第二道授权：MediaProjection 系统录屏授权
-    val projectionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val sec = intervalText.toIntOrNull()?.coerceIn(2, 300) ?: 20
-            vm.onScreenCaptureGranted(result.resultCode, result.data, selectedAgent, sec)
-        } else {
-            vm.toast("未获得屏幕录制授权，已取消共享")
-        }
-    }
-    // 第一道授权：系统锁屏密码（Keyguard），密码随系统锁屏密码同步变化，APP 不存常量
-    val keyguardLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE)
-                    as MediaProjectionManager
-            projectionLauncher.launch(mgr.createScreenCaptureIntent())
-        } else {
-            vm.toast("系统锁屏密码验证未通过，无法开启实时截图")
-        }
-    }
-
-    fun requestScreenShareAuth(agent: String, interval: Int) {
-        val intent = ScreenAuth.createConfirmIntent(context)
-        if (intent == null) {
-            vm.toast("请先在系统设置中开启锁屏密码，才允许使用实时截图")
-            return
-        }
-        selectedAgent = agent
-        intervalText = interval.toString()
-        keyguardLauncher.launch(intent)
     }
 
     LaunchedEffect(messages.size) {
@@ -164,7 +124,8 @@ fun ChatScreen(vm: ChatViewModel, ui: UiState, onBack: () -> Unit) {
             if (ui.uploading) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (ui.screenSharing) {
                 Text(
-                    "实时屏幕共享中：帧存独立表（30 天自动清理），不计聊天记录与未读" +
+                    "正在查看服务端机器屏幕：仅回显本人与指定 Agent，不发给聊天对方、不采集手机屏；" +
+                        "帧存独立表（30 天自动清理）、不计聊天记录与未读，已收 ${ui.screenFrameCount} 帧" +
                         if (ui.screenAgentId.isNotEmpty()) "；Agent ${ui.screenAgentId} 每 ${ui.screenInterval}s 查看一次" else "",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.error,
@@ -254,15 +215,25 @@ fun ChatScreen(vm: ChatViewModel, ui: UiState, onBack: () -> Unit) {
     if (shareDialog) {
         var agent by remember { mutableStateOf(ui.agents.firstOrNull { it != ui.myId }.orEmpty()) }
         var interval by remember { mutableStateOf("20") }
+        var serverPassword by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { shareDialog = false },
-            title = { Text("实时屏幕共享授权") },
+            title = { Text("服务端屏幕共享授权") },
             text = {
                 Column {
                     Text(
-                        "高危操作：开启后对方可获取本机实时截图。需先通过系统锁屏密码验证" +
-                            "（密码随系统锁屏密码同步变化），再授权屏幕录制。截图存独立表，30 天后自动清理。",
+                        "高危操作：开启后由服务端采集服务端所在机器的实时画面，仅回显本人与下方指定 Agent，" +
+                            "不发给聊天对方、不采集手机屏幕。请输入服务端机器的系统锁屏密码" +
+                            "（由服务端 PAM 实时校验，随服务端系统密码同步变化，不落盘）。截图存独立表，30 天后自动清理。",
                         style = MaterialTheme.typography.bodySmall,
+                    )
+                    OutlinedTextField(
+                        value = serverPassword,
+                        onValueChange = { serverPassword = it },
+                        label = { Text("服务端机器系统锁屏密码") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     )
                     Text(
                         "周期查看截图的 Agent（${agent.ifEmpty { "不指派" }}）：",
@@ -290,8 +261,12 @@ fun ChatScreen(vm: ChatViewModel, ui: UiState, onBack: () -> Unit) {
             },
             confirmButton = {
                 TextButton(onClick = {
+                    if (serverPassword.isEmpty()) {
+                        vm.toast("请输入服务端机器的系统锁屏密码")
+                        return@TextButton
+                    }
                     shareDialog = false
-                    requestScreenShareAuth(agent, interval.toIntOrNull()?.coerceIn(2, 300) ?: 20)
+                    vm.startScreenShare(agent, interval.toIntOrNull()?.coerceIn(2, 300) ?: 20, serverPassword)
                 }) { Text("验证并开启") }
             },
             dismissButton = { TextButton(onClick = { shareDialog = false }) { Text("取消") } },

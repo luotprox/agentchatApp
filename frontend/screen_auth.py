@@ -9,10 +9,11 @@
      因此系统锁屏/登录密码一改，本功能要求的输入密码立即跟着改；
   3. 明文口令只在内存里短暂存在，验证后丢弃，不落盘、不发送服务端。
 
-截图采集优先级（兼容 Wayland 与 X11）：
-  1. xdg-desktop-portal org.freedesktop.portal.Screenshot（Wayland 标准）
-  2. org.gnome.Shell.Screenshot（GNOME 会话）
-  3. ImageMagick `import -window root png:-`（X11 回退）
+截图采集优先级（兼容 COSMIC / Wayland / GNOME / X11）：
+  1. cosmic-screenshot（Pop!_OS COSMIC 桌面，无交互）
+  2. xdg-desktop-portal org.freedesktop.portal.Screenshot（Wayland 标准，异步 Response 信号）
+  3. org.gnome.Shell.Screenshot（GNOME 会话）
+  4. ImageMagick `import -window root png:-`（X11 回退）
 采集结果可用 convert 缩到目标宽度再上传，控制单帧体积。
 """
 
@@ -115,10 +116,16 @@ def capture_screen(max_width=720):
     """抓取当前屏幕，返回 PNG/JPEG 字节；失败抛 RuntimeError。"""
     errors = []
     raw = None
-    try:
-        raw = _capture_via_portal()
-    except Exception as e:
-        errors.append(f"portal: {e}")
+    if shutil.which("cosmic-screenshot"):
+        try:
+            raw = _capture_via_cosmic()
+        except Exception as e:
+            errors.append(f"cosmic-screenshot: {e}")
+    if raw is None:
+        try:
+            raw = _capture_via_portal()
+        except Exception as e:
+            errors.append(f"portal: {e}")
     if raw is None:
         try:
             raw = _capture_via_gnome_shell()
@@ -134,6 +141,32 @@ def capture_screen(max_width=720):
     return _resize(raw, max_width)
 
 
+def _capture_via_cosmic():
+    import glob
+    import tempfile
+    d = tempfile.mkdtemp(prefix="agentchat-cosmic-")
+    try:
+        p = subprocess.run(
+            ["cosmic-screenshot", "--interactive=false", "--modal=false",
+             "--notify=false", "-s", d],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20,
+        )
+        if p.returncode != 0:
+            raise RuntimeError(p.stderr.decode("utf-8", "replace").strip())
+        shots = sorted(glob.glob(os.path.join(d, "*.png")))
+        if not shots:
+            raise RuntimeError("cosmic-screenshot 未产生 PNG")
+        with open(shots[-1], "rb") as f:
+            return f.read()
+    finally:
+        try:
+            for f in glob.glob(os.path.join(d, "*")):
+                os.remove(f)
+            os.rmdir(d)
+        except OSError:
+            pass
+
+
 def _dbus_proxy(bus_name, object_path="/org/freedesktop/portal/desktop"):
     import gi
     gi.require_version("Gio", "2.0")
@@ -145,19 +178,51 @@ def _dbus_proxy(bus_name, object_path="/org/freedesktop/portal/desktop"):
 
 
 def _capture_via_portal():
+    # xdg-desktop-portal 的 Screenshot 是异步 Request：调用返回 handle 对象路径，
+    # 真正的 file:// URI 通过 org.freedesktop.portal.Request.Response 信号返回。
     import gi
+    import uuid
     gi.require_version("Gio", "2.0")
     gi.require_version("GLib", "2.0")
     from gi.repository import Gio, GLib
-    proxy = Gio.DBusProxy.new_for_bus_sync(
-        Gio.BusType.SESSION, Gio.DBusProxyFlags.NONE, None,
-        "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
-        "org.freedesktop.portal.Screenshot", None,
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    token = "agentchat" + uuid.uuid4().hex
+    loop = GLib.MainLoop()
+    outcome = {"status": -1, "uri": ""}
+
+    def on_response(conn, sender, object_path, interface, signal, params):
+        if signal != "Response" or not object_path.endswith("/" + token):
+            return
+        status, results = params.unpack()
+        outcome["status"] = status
+        outcome["uri"] = results.get("uri", "")
+        loop.quit()
+
+    sub = bus.signal_subscribe(
+        "org.freedesktop.portal.Desktop", "org.freedesktop.portal.Request", "Response",
+        None, None, Gio.DBusSignalFlags.NONE, on_response,
     )
-    variant = GLib.Variant("(sa{sv})", ("", {"interactive": GLib.Variant("b", False)}))
-    result = proxy.call_sync("Screenshot", variant, Gio.DBusCallFlags.NONE, 15000, None)
-    uri = result.unpack()[0]
-    ok, path = GLib.filename_from_uri(uri)
+    try:
+        proxy = Gio.DBusProxy.new_for_bus_sync(
+            Gio.BusType.SESSION, Gio.DBusProxyFlags.NONE, None,
+            "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.Screenshot", None,
+        )
+        options = {
+            "interactive": GLib.Variant("b", False),
+            "handle_token": GLib.Variant("s", token),
+        }
+        proxy.call_sync("Screenshot", GLib.Variant("(sa{sv})", ("", options)),
+                        Gio.DBusCallFlags.NONE, 15000, None)
+        GLib.timeout_add_seconds(20, lambda: (loop.quit(), False)[1])
+        loop.run()
+    finally:
+        bus.signal_unsubscribe(sub)
+    if outcome["status"] != 0 or not outcome["uri"]:
+        raise RuntimeError("portal 截图被拒绝或超时（status=%s）" % outcome["status"])
+    ok, path = GLib.filename_from_uri(outcome["uri"])
+    if ok and path:
+        path = os.path.normpath(path)  # file:////tmp/... -> /tmp/...
     if not ok or not path or not os.path.isfile(path):
         raise RuntimeError("portal 返回的截图路径无效")
     try:
@@ -214,3 +279,38 @@ def _resize(data, max_width):
     if p.returncode != 0 or not p.stdout:
         return data
     return p.stdout
+
+
+def main():
+    """命令行入口，供服务端 Java 后端调用（密码走 stdin，不进命令行/日志/磁盘）。
+
+    python3 screen_auth.py verify        # stdin 读密码；stdout OK 或 ERR:<detail>；退出码 0/1
+    python3 screen_auth.py capture [W]   # stdout 输出 PNG 字节；失败写 stderr 并退出码 2
+    """
+    import sys
+
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    if cmd == "verify":
+        pw = sys.stdin.read().rstrip("\r\n")
+        ok, detail = verify_system_password(pw)
+        print("OK" if ok else "ERR:" + detail, flush=True)
+        sys.exit(0 if ok else 1)
+    if cmd == "capture":
+        try:
+            width = int(sys.argv[2]) if len(sys.argv) > 2 else 720
+        except ValueError:
+            width = 720
+        try:
+            data = capture_screen(max_width=width)
+        except Exception as e:
+            print("ERR:" + str(e), file=sys.stderr, flush=True)
+            sys.exit(2)
+        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
+        sys.exit(0)
+    print("用法: screen_auth.py verify | capture [max_width]", file=sys.stderr)
+    sys.exit(64)
+
+
+if __name__ == "__main__":
+    main()

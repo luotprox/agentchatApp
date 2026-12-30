@@ -375,3 +375,19 @@ P0–P4 功能均已落地：协议数据类 + WS 连接（P0）、会话列表/
 **安全模型与边界**：口令验证发生在**发起共享的客户端本机**（系统锁屏密码是客户端 OS 的凭证，服务端无法代为校验）；服务端以 `share_id` 签发与归属校验防止任意上传，并把帧限定在目标会话与指定 Agent 内。仍为约 0.5–0.7 fps 的截图连拍，不是实时视频流。
 
 **验证**：`tools/screen_share_smoke_test.py` 21/21 通过（会话签发、拒绝伪造/越权/停用后上传、帧广播、不写 messages/不计未读、Agent 周期指令、screen_history、文件下载完整）；`tools/protocol_smoke_test.py` 36/36 回归通过；`ScreenRetentionService.cleanup()` 实测删除 31 天前帧、`files` 行与磁盘文件。
+
+### 11.6 1.0.5 修正：服务端本机采集画面 + 服务端系统锁屏密码鉴权
+
+使用方澄清真实需求并纠正 11.5 的理解偏差：**屏幕共享采集的是服务端所在机器（宿主机）的画面，须输入服务端机器的真实系统锁屏密码鉴权；客户端只发起与查看，不抓本机屏、不校验客户端系统密码**。数据表 `screen_frames` / `screen_sessions` 中 `owner_id` 与 `target_id` 为同一账户（发起者本人），画面不发给聊天对方。1.0.5（`versionCode=6`）据此重做：
+
+**后端（26.12+cn3）**
+- `ScreenCaptureService`（新增）：服务端本机调用 `scripts/screen_auth.py` 的 `verify` / `capture` 子命令；`screen_start` 携带服务端锁屏密码，经子进程 stdin 交 PAM 实时校验（不设常量、不落盘、不记日志、不广播），校验通过才建会话；后台每秒巡检活跃会话，按 `interval_sec` 抓屏并经 `ScreenShareHandler.storeFrame` 落 `files` + `screen_frames`、广播 `screen_frame`。`AGENTCHAT_SCREEN_AUTH` / `AGENTCHAT_SCREEN_CAPTURE` / `AGENTCHAT_SCREEN_WIDTH` 可调。
+- `screen_auth.py` 新增 CLI：`verify`（stdin 读密码，stdout `OK`/`ERR:`，退出码 0/1）与 `capture [宽]`（stdout PNG 字节）；采集优先级新增 COSMIC `cosmic-screenshot`，并修复 xdg-desktop-portal 异步 `Request.Response` 信号与 `file:////` 路径归一化。
+- `ScreenShareHandler.start()` 强制 `owner_id = target_id = from`、`target_type = private`，忽略请求中的聊天对象；`recipients()` 仅含发起者本人与指定 Agent，绝不扩散给聊天对方或群成员。
+- `/screen/upload` 与 WS `screen_frame` 一律拒绝客户端上传帧，确保画面只能来自服务端本机；`ScreenAgentNudgeService` 指令明确要求 Agent 仅按 URL 查看、禁止在服务端另行抓屏，并支持 `AGENTCHAT_SCREEN_PUBLIC_BASE`。
+
+**双端 GUI**
+- 桌面 GTK4：移除本机 PAM 与抓帧线程，对话框输入「服务端机器系统锁屏密码」，随 `screen_start.password` 发送；仅接收服务端广播的 `screen_frame` 并在状态栏提示，不渲染进聊天记录。
+- Android 1.0.5：移除 `ScreenAuth.kt`（Keyguard）、`ScreenShareController.kt`、`ScreenShareService.kt`（MediaProjection）与相关权限/前台服务；对话框输入服务端锁屏密码并开启，不申请录屏权限；`screen_frame` 仅累加状态条帧数、不写入聊天会话。
+
+**验证**：`tools/screen_share_smoke_test.py` 22/22 通过（错误密码被拒、服务端采集 PNG 真实画面、`owner_id=target_id`、仅本人与 Agent 收到、聊天对方收不到、拒绝客户端伪造帧、Agent 周期指令、停止后不再采集、不写 messages/不计未读）；`tools/protocol_smoke_test.py` 36/36 回归；`assembleDebug`/`assembleRelease` 均 BUILD SUCCESSFUL。

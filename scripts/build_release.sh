@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # ============================================================
-# AgentChat 发行包统一构建入口（26.12+cn2 及以后版本）
+# AgentChat 发行包统一构建入口（26.12+cn3 及以后版本）
 #
 # 用法：
-#   AGENTCHAT_RELEASE_VERSION=26.12+cn2 bash scripts/build_release.sh
+#   AGENTCHAT_RELEASE_VERSION=26.12+cn3 bash scripts/build_release.sh
 #
 # 依次产出（全部在 dist/）：
 #   1. backend-java/dist/（shade jar + jlink 裁剪 JRE + chat-server）
@@ -16,7 +16,7 @@
 #   8. SHA256SUMS                                     全部发行物校验和
 #
 # 说明：所有子脚本统一读取 AGENTCHAT_RELEASE_VERSION；
-#      客户端包含 screen_auth.py（系统锁屏口令 PAM 鉴权 + Wayland/X11 截图），
+#      服务端包含 scripts/screen_auth.py（PAM 口令校验 + 本机画面采集），客户端不抓屏，
 #      服务端包含实时截图独立表、30 天清理与 Agent 周期查看指令。
 # ============================================================
 set -euo pipefail
@@ -24,7 +24,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD="$ROOT/dist/appimage-build"
 DIST="$ROOT/dist"
-VERSION="${AGENTCHAT_RELEASE_VERSION:-26.12+cn2}"
+VERSION="${AGENTCHAT_RELEASE_VERSION:-26.12+cn3}"
 export AGENTCHAT_RELEASE_VERSION="$VERSION"
 export AGENTCHAT_DEB_VERSION="$VERSION"
 export AGENTCHAT_ZIP_VERSION="$VERSION"

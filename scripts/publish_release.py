@@ -27,10 +27,10 @@ APK_SRC = Path("/home/ltx/WorkBuddy/2026-12-30-16-04-19")
 GITEE_API = "https://gitee.com/api/v5/repos/qq2297414100/agentchatApp"
 GITEE_LIMIT = 100 * 1024 * 1024
 
-VERSION = "26.12+cn2"
-APK_VERSION = "1.0.4"
+VERSION = "26.12+cn3"
+APK_VERSION = "1.0.5"
 GH_TAG = f"v{VERSION}-java"
-GITEE_TAG = "v26.12-cn2-java"
+GITEE_TAG = "v26.12-cn3-java"
 RELEASE_NAME = f"AgentChat {VERSION} Java 后端版（实时屏幕共享 + 分离包 + Android APK）"
 
 CORE_ASSETS = [
@@ -116,21 +116,22 @@ def prepare():
         f"# AgentChat {VERSION}",
         "",
         "## 本次更新",
-        "- **实时屏幕共享**：桌面 GTK4 与 Android APK 1.0.4 均支持；系统锁屏口令动态鉴权"
-        "（Linux PAM / Android Keyguard，不设常量、不落盘、不上传，改系统密码即同步改变）。",
-        "- **截图独立存储**：新增 `screen_frames` / `screen_sessions` 表，`POST /screen/upload`，"
+        "- **实时屏幕共享（服务端本机采集）**：桌面 GTK4 与 Android APK 1.0.5 输入服务端所在机器的系统锁屏密码，"
+        "服务端经 Linux PAM 实时校验（不设常量、不落盘、不广播，服务端密码一改即同步生效）；"
+        "画面由服务端本机采集，仅回显发起者本人与指定 Agent（`owner_id=target_id=发起者`，不发给聊天对方）。",
+        "- **截图独立存储**：新增 `screen_frames` / `screen_sessions` 表，服务端 `ScreenCaptureService` 采集，"
         "`ScreenRetentionService` 每 6 小时清理超过 30 天（默认，`AGENTCHAT_SCREEN_RETENTION_DAYS` 可调）旧帧。",
         "- **Agent 周期查看截图**：指定接收 Agent 按新帧收到 `screen_instruction`"
         "（`AGENTCHAT_SCREEN_NUDGE=0` 关闭）。",
         "- **客户端/服务端分离包**：纯客户端与纯服务端各有 deb / AppImage，服务端另有绿色 tar.gz；"
         "客户端不含后端/Agent/JRE，服务端不含 GUI。",
-        "- **Android 客户端 APK 1.0.4**：Kotlin + Compose + OkHttp，对接受现有后端协议。",
+        "- **Android 客户端 APK 1.0.5**：Kotlin + Compose + OkHttp，对接受现有后端协议。",
         "",
         "## 下载",
         "| 文件 | 说明 |",
         "|---|---|",
-        f"| `agentchat-client_{VERSION}_amd64.deb` / `_x86_64.AppImage` | 纯客户端（含 screen_auth.py，依赖 libpam0g） |",
-        f"| `agentchat-server_{VERSION}_amd64.deb` / `_x86_64.AppImage` / `_x86_64.tar.gz` | 纯服务端（Java 21 自包含后端 + Agent 运行时） |",
+        f"| `agentchat-client_{VERSION}_amd64.deb` / `_x86_64.AppImage` | 纯客户端（不抓屏、不含 screen_auth.py） |",
+        f"| `agentchat-server_{VERSION}_amd64.deb` / `_x86_64.AppImage` / `_x86_64.tar.gz` | 纯服务端（Java 21 自包含后端 + `scripts/screen_auth.py` PAM 本机采集 + Agent 运行时） |",
         f"| `agentchat_{VERSION}_amd64.deb` / `_x86_64.AppImage` | 一体化单机包（服务端 + GUI） |",
         f"| `agentchat-separated_{VERSION}.zip` | 分离版整包（GitHub 完整单 zip；Gitee 见 .z01/.z02/.zip 分卷） |",
         f"| `agentchat-source-{VERSION}.zip` | 项目源码（含 Android 客户端源码） |",

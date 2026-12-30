@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""屏幕共享独立通道 + 系统口令鉴权约束 + Agent 周期指令 协议冒烟测试。
+"""服务端本机屏幕采集 + 系统锁屏口令鉴权 + 独立表 + Agent 周期指令 协议冒烟测试。
 
-用法：python3 tools/screen_share_smoke_test.py [ws://host:8765/ws]
-不修改后端源码；测试账户在结束时用 remove 清理。
+用法：
+    python3 tools/screen_share_smoke_test.py [ws://host:8765/ws]
+可选：设置 AGENTCHAT_TEST_SCREEN_PASSWORD 以额外验证「正确密码开启共享」；
+      未设置时直接插入临时会话验证服务端采集→落库→广播→Agent 指令全链路，
+      无需在命令行或脚本中保存真实系统口令。测试账户在结束时清理。
 """
 import json
+import os
 import subprocess
 import sys
 import time
@@ -18,6 +22,13 @@ BASE = sys.argv[1].replace("ws://", "http://").replace("/ws", "").rstrip("/") if
 WS = BASE.replace("http://", "ws://") + "/ws"
 TAG = uuid.uuid4().hex[:6]
 A, B, AG = f"scra_{TAG}", f"scrb_{TAG}", f"scrag_{TAG}"
+
+
+def sql(query):
+    return subprocess.check_output(
+        ["mysql", "-u", "agentchat", "-pagentchat", "-N", "-B", "-e", query],
+        stderr=subprocess.DEVNULL,
+    ).decode().strip()
 
 
 class Client:
@@ -46,13 +57,11 @@ class Client:
             pass
 
 
-def unread(sql, user, peer):
-    import subprocess
-    out = subprocess.check_output(
-        ["mysql", "-u", "agentchat", "-pagentchat", "-N", "-B", "-e",
-         "SELECT COALESCE(SUM(count),0) FROM agentchat.unread_count WHERE user_id='%s' AND from_id='%s'"
-         % (user, peer)], stderr=subprocess.DEVNULL).decode().strip()
-    return int(out or 0)
+def unread(user, peer):
+    return int(sql(
+        "SELECT COALESCE(SUM(count),0) FROM agentchat.unread_count "
+        "WHERE user_id='%s' AND from_id='%s'" % (user, peer)
+    ) or 0)
 
 
 def main():
@@ -68,6 +77,7 @@ def main():
             raise AssertionError(name)
 
     a, b, ag = Client(), Client(), Client()
+    sid = ""
     try:
         for c, uid, role in ((a, A, ""), (b, B, ""), (ag, AG, "agent")):
             c.send(type="register", id=uid, password="p")
@@ -79,69 +89,82 @@ def main():
             c.send(**msg)
             check(f"login {uid}", c.wait("login_result").get("success"))
 
-        # 起始未读数与消息数
-        before_msgs = int(subprocess.check_output(
-            ["mysql", "-u", "agentchat", "-pagentchat", "-N", "-B", "-e",
-             "SELECT COUNT(*) FROM agentchat.messages"], stderr=subprocess.DEVNULL).decode().strip())
-        before_unread = unread(None, B, A)
+        before_msgs = int(sql("SELECT COUNT(*) FROM agentchat.messages") or 0)
+        before_unread = unread(B, A)
 
-        # 1. 开启共享
-        a.send(type="screen_start", **{"from": A, "to": B, "target_id": B,
-                                       "target_type": "private", "agent_id": AG, "interval_sec": 2})
-        started = a.wait("screen_start_result")
-        sid = started.get("share_id", "")
-        check("screen_start_result.success", started.get("success") and sid.startswith("scr_"), str(started))
-        check("screen_session_notify 到接收端", b.wait("screen_session_notify").get("share_id") == sid)
+        # 1. 错误/空密码必须被服务端 PAM 拒绝
+        a.send(type="screen_start", **{"from": A, "to": A, "target_id": A,
+                                       "target_type": "private", "agent_id": AG,
+                                       "interval_sec": 2, "password": "__definitely_wrong_pw__"})
+        wrong = a.wait("screen_start_result", timeout=12.0)
+        check("错误系统锁屏密码被拒绝", not wrong.get("success", False), str(wrong))
 
-        # 2. 非法上传被拒（未授权 share_id / 非发起者）
-        jpg = b"\xff\xd8\xff\xe0" + b"\x00" * 30000
-        bad = requests.post(BASE + "/screen/upload", params={"from": A, "share_id": "scr_fake"},
-                            files={"file": ("f.jpg", jpg, "image/jpeg")}, timeout=20).json()
-        check("拒绝无效 share_id", bad.get("success") is False, str(bad))
-        bad2 = requests.post(BASE + "/screen/upload", params={"from": B, "share_id": sid},
-                             files={"file": ("f.jpg", jpg, "image/jpeg")}, timeout=20).json()
-        check("拒绝非发起者上传", bad2.get("success") is False, str(bad2))
+        # 2. 若提供真实密码，走完整 screen_start；否则插入临时会话验证服务端采集链路
+        real_pw = os.environ.get("AGENTCHAT_TEST_SCREEN_PASSWORD", "")
+        if real_pw:
+            a.send(type="screen_start", **{"from": A, "to": B, "target_id": B,
+                                           "target_type": "private", "agent_id": AG,
+                                           "interval_sec": 2, "password": real_pw})
+            started = a.wait("screen_start_result")
+            sid = started.get("share_id", "")
+            check("正确系统锁屏密码开启共享", started.get("success") and sid.startswith("scr_"), str(started))
+            check("screen_start_result 归属本人", started.get("target_id") == A, str(started))
+            check("不向聊天对方发送开启通知", not b.wait("screen_session_notify", timeout=1.5))
+        else:
+            sid = "scr_test_" + TAG
+            sql("INSERT INTO agentchat.screen_sessions "
+                "(share_id, owner_id, target_id, target_type, agent_id, interval_sec, active) "
+                "VALUES ('%s','%s','%s','private','%s',2,1)" % (sid, A, A, AG))
+            check("临时会话 owner_id=target_id",
+                  sql("SELECT owner_id,target_id FROM agentchat.screen_sessions WHERE share_id='%s'" % sid) == f"{A}\t{A}")
 
-        # 3. 正常上传一帧
-        up = requests.post(BASE + "/screen/upload",
-                           params={"from": A, "share_id": sid, "width": "720", "height": "1280"},
-                           files={"file": ("screen_1.jpg", jpg, "image/jpeg")}, timeout=30).json()
-        check("POST /screen/upload 成功", up.get("success") and up.get("file_type") == "image", str(up))
-        check("返回 frame_id / share_id", up.get("frame_id", 0) > 0 and up.get("share_id") == sid, str(up))
-        dl = requests.get(BASE + up["file_url"], timeout=20)
-        check("GET /file/<id> 字节完整", dl.status_code == 200 and len(dl.content) == len(jpg), str(dl.status_code))
-
-        # 4. 广播给接收端与 Agent，且不污染消息/未读
-        fb = b.wait("screen_frame")
-        fg = ag.wait("screen_frame")
-        check("接收端收到 screen_frame", fb.get("msg_type") == "screen_frame" and fb.get("file_url") == up["file_url"], str(fb))
-        check("Agent 收到 screen_frame", fg.get("share_id") == sid, str(fg))
-        after_msgs = int(subprocess.check_output(
-            ["mysql", "-u", "agentchat", "-pagentchat", "-N", "-B", "-e",
-             "SELECT COUNT(*) FROM agentchat.messages"], stderr=subprocess.DEVNULL).decode().strip())
+        # 3. 服务端本机采集并广播：仅发起者本人与指定 Agent 收到，聊天对方收不到
+        fa = a.wait("screen_frame", timeout=25.0)
+        fg = ag.wait("screen_frame", timeout=25.0)
+        fb = b.wait("screen_frame", timeout=1.5)
+        check("发起者本人收到服务端采集帧",
+              fa.get("msg_type") == "screen_frame" and fa.get("file_url", "").startswith("/file/"), str(fa)[:300])
+        check("Agent 收到服务端采集帧", fg.get("share_id") == sid, str(fg)[:300])
+        check("聊天对方收不到 screen_frame", not fb, str(fb))
+        dl = requests.get(BASE + fa["file_url"], timeout=20)
+        check("帧字节为服务端 PNG 画面", dl.status_code == 200 and dl.content[:4] == b"\x89PNG", str(dl.status_code))
+        fr = sql("SELECT owner_id,target_id FROM agentchat.screen_frames WHERE frame_id=%s" % fa["frame_id"])
+        check("screen_frames owner_id=target_id", fr == f"{A}\t{A}", fr)
+        after_msgs = int(sql("SELECT COUNT(*) FROM agentchat.messages") or 0)
         check("未写入 messages 表", after_msgs == before_msgs, f"{before_msgs} -> {after_msgs}")
-        check("未累加 unread_count", unread(None, B, A) == before_unread)
+        check("未累加 unread_count", unread(B, A) == before_unread)
+
+        # 4. 客户端不得伪造上传帧 / 发送 screen_frame
+        bad_upload = requests.post(BASE + "/screen/upload", params={"from": A, "share_id": sid},
+                                   files={"file": ("f.png", dl.content, "image/png")}, timeout=20).json()
+        check("拒绝客户端 /screen/upload 上传帧", not bad_upload.get("success", False), str(bad_upload))
+        a.send(type="screen_frame", **{"from": A, "share_id": sid, "file_id": "fake"})
+        check("拒绝客户端 WS screen_frame", not a.wait("screen_frame_result").get("success", False))
 
         # 5. Agent 周期性收到「查看截图」指令
         instr = ag.wait("screen_instruction", timeout=12.0)
         check("Agent 收到周期查看指令",
-              instr.get("type") == "screen_instruction" and up["file_url"] in instr.get("content", ""),
+              instr.get("type") == "screen_instruction" and "服务端本机抓屏" in instr.get("content", ""),
               str(instr)[:300])
 
-        # 6. screen_frames 独立表与 screen_history
+        # 6. screen_history
         a.send(type="screen_history", **{"from": A, "share_id": sid, "limit": 10})
         hist = a.wait("screen_history_result")
         check("screen_history_result 返回帧", hist.get("success") and len(hist.get("messages", [])) >= 1, str(hist)[:300])
 
-        # 7. 停止共享后拒绝再上传
+        # 7. 停止后不再采集
         a.send(type="screen_stop", **{"from": A, "share_id": sid})
         check("screen_stop_result.success", a.wait("screen_stop_result").get("success"))
-        b.wait("screen_session_end")
-        after_stop = requests.post(BASE + "/screen/upload", params={"from": A, "share_id": sid},
-                                   files={"file": ("f.jpg", jpg, "image/jpeg")}, timeout=20).json()
-        check("停止后拒绝上传", after_stop.get("success") is False, str(after_stop))
-        print(f"\n屏幕共享通道冒烟：{passed}/{passed} 通过")
+        check("结束通知不发给聊天对方", not b.wait("screen_session_end", timeout=1.5))
+        count_before = int(sql("SELECT COUNT(*) FROM agentchat.screen_frames WHERE share_id='%s'" % sid))
+        time.sleep(3.5)
+        count_after = int(sql("SELECT COUNT(*) FROM agentchat.screen_frames WHERE share_id='%s'" % sid))
+        check("停止后不再产生新帧", count_after == count_before, f"{count_before} -> {count_after}")
+
+        print(f"\n服务端屏幕采集通道冒烟：{passed}/{passed} 通过")
     finally:
+        if sid:
+            sql("UPDATE agentchat.screen_sessions SET active=0, ended_at=NOW() WHERE share_id='%s'" % sid)
         for c, uid in ((a, A), (b, B), (ag, AG)):
             try:
                 c.send(type="remove", id=uid, password="p")

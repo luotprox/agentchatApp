@@ -30,7 +30,12 @@ public final class WsRouter {
         this.history = sql == null ? null : new HistoryHandler(sql);
         this.groupMsg = sql == null ? null : new GroupMsgHandler(sql, cfg, onDemand, watchdog);
         this.agentStatus = new AgentStatusHandler(sql, watchdog);
-        this.screen = sql == null ? null : new ScreenShareHandler(sql);
+        this.screen = sql == null ? null : new ScreenShareHandler(sql, cfg.uploadDir);
+        if (this.screen != null) {
+            ScreenCaptureService capture = new ScreenCaptureService(cfg, screen);
+            screen.setCapture(capture);
+            capture.start();
+        }
         this.screenRetention = sql == null ? null : new ScreenRetentionService(sql, cfg);
         this.screenAgentNudge = sql == null ? null
                 : new ScreenAgentNudgeService(cfg, screen, onDemand);

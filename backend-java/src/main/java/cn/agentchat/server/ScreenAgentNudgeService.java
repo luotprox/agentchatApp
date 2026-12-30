@@ -77,12 +77,14 @@ public final class ScreenAgentNudgeService implements Runnable {
     }
 
     private void deliver(ScreenShareHandler.Session s, ScreenShareHandler.Frame frame) {
-        String httpBase = "http://127.0.0.1:" + cfg.port();
-        String fullUrl = httpBase + frame.fileUrl;
+        // 默认本地 Agent 走 127.0.0.1；远端 Agent 可通过 AGENTCHAT_SCREEN_PUBLIC_BASE 指定对外 HTTP 基址
+        String httpBase = Config.getEnv("AGENTCHAT_SCREEN_PUBLIC_BASE", "http://127.0.0.1:" + cfg.port());
+        String fullUrl = httpBase.replaceAll("/+$", "") + frame.fileUrl;
         String now = LocalDateTime.now().format(TIME_FMT);
-        String content = "【实时截图·周期查看指令】账户 " + s.ownerId + " 正在共享屏幕（会话 " + s.shareId
-                + "，第 " + frame.frameId + " 帧，" + frame.time + "）。"
-                + "请主动下载并查看最新截图：" + fullUrl
+        String content = "【实时截图·周期查看指令】客户端账户 " + s.ownerId + " 正在共享它自己设备的屏幕"
+                + "（会话 " + s.shareId + "，第 " + frame.frameId + " 帧，" + frame.time + "）。"
+                + "画面由该客户端上传，请勿在服务端本机抓屏或用其它来源替代；"
+                + "请仅下载并查看最新截图：" + fullUrl
                 + " 。结合当前任务判断画面内容；仅在需要推进任务或回答用户时回复，避免每帧刷屏。";
 
         WsMessage out = new WsMessage("screen_instruction");

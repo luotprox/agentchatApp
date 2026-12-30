@@ -16,7 +16,9 @@ import java.util.logging.Logger;
  *
  * 设计：
  *  - 帧只写入独立的 screen_frames 表，绝不写 messages / group_messages，也不累加 unread_count；
- *  - 帧由 POST /screen/upload 或 WS screen_frame 登记，随后以 screen_frame 广播给目标与指定 Agent；
+ *  - 屏幕画面永远来自发起共享的客户端设备（桌面本机 / Android MediaProjection），服务端不抓屏；
+ *  - 帧的 owner_id 与 target_id 强制为同一账户（发起者本人），不指定聊天对方为接收者、
+ *    不向聊天对方广播；仅回显发起者本人与其指定的 Agent；
  *  - 系统锁屏口令鉴权在客户端本机完成（桌面端 PAM / Android Keyguard），服务端只校验 share_id 归属。
  */
 public final class ScreenShareHandler {
@@ -25,10 +27,17 @@ public final class ScreenShareHandler {
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
     private final Sql sql;
+    private final String uploadDir;
     private final ServerState state = ServerState.get();
+    private ScreenCaptureService capture;
 
-    public ScreenShareHandler(Sql sql) {
+    public ScreenShareHandler(Sql sql, String uploadDir) {
         this.sql = sql;
+        this.uploadDir = uploadDir;
+    }
+
+    public void setCapture(ScreenCaptureService capture) {
+        this.capture = capture;
     }
 
     public static final class Session {
@@ -85,8 +94,19 @@ public final class ScreenShareHandler {
             conn.send(result("screen_start_result", false, "缺少 from", null));
             return;
         }
-        String target = nn(msg.targetId.isEmpty() ? msg.to : msg.targetId);
-        String targetType = "group".equals(msg.targetType) ? "group" : "private";
+        // 必须输入服务端所在机器的系统锁屏密码，经本机 PAM 实时校验（无常量、不落盘、不写日志）
+        if (capture == null) {
+            conn.send(result("screen_start_result", false, "服务端屏幕采集服务不可用", null));
+            return;
+        }
+        if (!capture.verifySystemPassword(msg.password)) {
+            conn.send(result("screen_start_result", false, "服务端系统锁屏密码不正确或无图形会话权限", null));
+            return;
+        }
+        // 共享的是服务端所在机器的屏幕；owner_id 与 target_id 为同一账户（发起者本人），
+        // 忽略客户端旧字段里的 to / target_id / target_type，不向聊天对方广播。
+        String target = owner;
+        String targetType = "private";
         String agentId = nn(msg.agentId);
         int interval = msg.intervalSec > 0 ? Math.min(300, Math.max(2, msg.intervalSec)) : 20;
         String shareId = "scr_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
@@ -103,11 +123,13 @@ public final class ScreenShareHandler {
         ok.shareId = shareId;
         ok.intervalSec = interval;
         ok.agentId = agentId;
+        ok.targetId = target;
+        ok.targetType = targetType;
         conn.send(ok);
         notifySession(shareId, owner, target, targetType, "screen_session_notify",
-                owner + " 开启了屏幕共享（将通过独立截图通道传输，不计入聊天记录）");
-        LOG.info("[屏幕共享] 开启 share=" + shareId + " owner=" + owner
-                + " target=" + target + "(" + targetType + ") agent=" + agentId + " interval=" + interval + "s");
+                owner + " 开启了本客户端屏幕共享（仅回显本人与指定 Agent，独立截图通道、不计入聊天记录）");
+        LOG.info("[屏幕共享] 开启 share=" + shareId + " owner=target=" + owner
+                + " agent=" + agentId + " interval=" + interval + "s");
     }
 
     // ---------- WS: screen_stop ----------
@@ -127,41 +149,51 @@ public final class ScreenShareHandler {
         LOG.info("[屏幕共享] 结束 share=" + shareId + " owner=" + s.ownerId);
     }
 
-    // ---------- WS: screen_frame（兼容直连登记，HTTP /screen/upload 走 registerFrame） ----------
+    // ---------- WS: screen_frame（画面只由服务端本机采集，客户端发送帧一律拒绝） ----------
 
     public void frame(WsEndpoint conn, WsMessage msg) {
-        Session s = activeSession(nn(msg.shareId));
-        if (s == null) {
-            conn.send(result("screen_frame_result", false, "共享会话不存在或已结束", msg.shareId));
-            return;
-        }
-        if (!s.ownerId.equals(nn(msg.from))) {
-            conn.send(result("screen_frame_result", false, "仅共享发起者可发送帧", msg.shareId));
-            return;
+        conn.send(result("screen_frame_result", false, "屏幕画面由服务端本机采集，客户端不发送帧", msg.shareId));
+    }
+
+    /** 服务端本机采集一帧：落 files + screen_frames 并仅广播给发起者本人与指定 Agent。 */
+    public Frame storeFrame(Session s, byte[] png, String fileName, String mimeType, int width, int height)
+            throws Exception {
+        String fileID = HttpRoutes.genFileID();
+        String storedName = fileID + ".png";
+        java.nio.file.Path storedPath = java.nio.file.Paths.get(uploadDir, storedName);
+        java.nio.file.Files.write(storedPath, png);
+        try (java.sql.Connection c = sql.dataSource().getConnection();
+             java.sql.PreparedStatement ps = c.prepareStatement(
+                     "INSERT INTO files (file_id, original_name, stored_name, file_size, mime_type, file_type, uploader) "
+                             + "VALUES (?, ?, ?, ?, ?, 'image', ?)")) {
+            ps.setString(1, fileID);
+            ps.setString(2, fileName);
+            ps.setString(3, storedName);
+            ps.setLong(4, png.length);
+            ps.setString(5, mimeType == null ? "image/png" : mimeType);
+            ps.setString(6, s.ownerId);
+            ps.executeUpdate();
+        } catch (Exception e) {
+            try { java.nio.file.Files.deleteIfExists(storedPath); } catch (Exception ignored) { }
+            throw e;
         }
         Frame f = new Frame();
         f.shareId = s.shareId;
         f.ownerId = s.ownerId;
         f.targetId = s.targetId;
         f.targetType = s.targetType;
-        f.fileId = nn(msg.fileId);
-        f.fileUrl = nn(msg.fileUrl);
-        f.fileName = nn(msg.fileName);
-        f.fileType = nn(msg.fileType.isEmpty() ? "image" : msg.fileType);
-        f.fileSize = msg.fileSize;
-        f.width = msg.width;
-        f.height = msg.height;
-        f.time = LocalDateTime.now().format(TIME_FMT);
-        try {
-            registerFrame(f);
-        } catch (SQLException e) {
-            conn.send(result("screen_frame_result", false, "登记帧失败: " + e.getMessage(), s.shareId));
-            return;
-        }
-        conn.send(result("screen_frame_result", true, "", s.shareId));
+        f.fileId = fileID;
+        f.fileUrl = "/file/" + fileID;
+        f.fileName = fileName;
+        f.fileSize = png.length;
+        f.fileType = "image";
+        f.width = width;
+        f.height = height;
+        registerFrame(f);
+        return f;
     }
 
-    /** HTTP /screen/upload 成功后调用：落 screen_frames 表并广播给目标与 Agent。 */
+    /** 登记已上传帧：落 screen_frames 表并广播给目标与 Agent。 */
     public void registerFrame(Frame f) throws SQLException {
         long id = sql.insertAndGetId(
                 "INSERT INTO screen_frames (share_id, owner_id, target_id, target_type, file_id, "
@@ -201,18 +233,9 @@ public final class ScreenShareHandler {
         }
     }
 
-    /** 收集该共享会话的在线接收端：目标会话成员 + 指定 Agent + 发起者（用于回显确认）。 */
+    /** 收集该共享会话的在线接收端：仅发起者本人（回显）+ 指定 Agent，绝不扩散给聊天对方或群成员。 */
     public List<WsEndpoint> recipients(String shareId, String ownerId, String targetId, String targetType) {
         Set<String> userIds = new LinkedHashSet<>();
-        if ("group".equals(targetType) && !targetId.isEmpty()) {
-            try {
-                userIds.addAll(sql.strings("SELECT user_id FROM group_members WHERE group_id=?", targetId));
-            } catch (SQLException ignored) {
-                // 群组查询失败时仍保证指定 agent 可达
-            }
-        } else if (!targetId.isEmpty()) {
-            userIds.add(targetId);
-        }
         userIds.add(ownerId);
         Session s = activeSession(shareId);
         if (s != null && !s.agentId.isEmpty()) {
@@ -239,12 +262,7 @@ public final class ScreenShareHandler {
         out.content = content;
         out.time = LocalDateTime.now().format(TIME_FMT);
         String json = out.toJson();
-        Set<WsEndpoint> targets = new LinkedHashSet<>(recipients(shareId, owner, target, targetType));
-        if (!target.isEmpty() && "private".equals(targetType)) {
-            WsEndpoint ac = state.agentClients.get(target);
-            if (ac != null && ac.isOpen()) targets.add(ac);
-        }
-        for (WsEndpoint c : targets) c.sendRaw(json);
+        for (WsEndpoint c : recipients(shareId, owner, target, targetType)) c.sendRaw(json);
     }
 
     // ---------- WS: screen_history ----------
@@ -258,7 +276,7 @@ public final class ScreenShareHandler {
             frames = sql.query(
                     "SELECT share_id, owner_id, target_id, target_type, file_id, file_url, file_name, "
                             + "file_size, width, height, created_at FROM screen_frames "
-                            + "WHERE (?='' OR share_id=?) AND (owner_id=? OR target_id=? OR target_type='group') "
+                            + "WHERE (?='' OR share_id=?) AND (owner_id=? OR target_id=?) "
                             + "ORDER BY frame_id DESC LIMIT ?",
                     rs -> {
                         ChatMsg c = new ChatMsg();

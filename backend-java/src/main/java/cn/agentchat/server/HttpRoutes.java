@@ -50,7 +50,8 @@ public final class HttpRoutes extends Handler.Abstract {
             return handleUpload(request, response, callback);
         }
         if ("/screen/upload".equals(path)) {
-            return handleScreenUpload(request, response, callback);
+            response.getHeaders().put(HttpHeader.CONTENT_TYPE, "application/json; charset=utf-8");
+            return json(response, callback, uploadError("屏幕画面由服务端本机采集，客户端不上传帧"));
         }
         if (path.startsWith("/file/") && ("GET".equals(method) || "HEAD".equals(method))) {
             return fileDownload(request, path.substring("/file/".length()), response, callback);

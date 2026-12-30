@@ -29,10 +29,6 @@ import requests
 # 先尝试 import；失败时不立即退出（保证本模块在无 gi 环境仍可被测试 import），
 # 只记录标志并生成诊断，真正的阻断放在 main() 里。
 import gui_compat  # 同目录，纯标准库，不依赖 gi
-try:
-    import screen_auth  # 系统锁屏口令 PAM 鉴权 + Wayland/X11 截图
-except Exception:
-    screen_auth = None
 
 _GUI_IMPORT_ERROR = ""
 try:
@@ -110,7 +106,6 @@ class AgentChatGUI:
         # 实时屏幕共享状态（独立表 screen_frames，系统锁屏口令鉴权后方可开启）
         self.screen_share_id = ""
         self.screen_share_stop = threading.Event()
-        self.screen_share_thread = None
 
         self.friends = []      # 好友 ID 列表
         self.groups = []       # 群组 ID 列表
@@ -1828,7 +1823,11 @@ class AgentChatGUI:
             self._set_status(data.get("content") or "对方结束了屏幕共享")
 
         elif msg_type == "screen_frame":
-            self._display_incoming_message(data, is_group=(data.get("target_type") == "group"))
+            # 帧只存独立 screen_frames 表，不渲染进聊天记录，避免误表现为发给聊天对方
+            self._set_status(
+                f"已收到本人屏幕帧 #{data.get('frame_id', '')}（独立截图表，未写入聊天记录，"
+                "仅本人与指定 Agent 可见）"
+            )
 
         elif msg_type == "history":
             msgs = data.get("messages", [])
@@ -3181,23 +3180,21 @@ class AgentChatGUI:
         self.show_screen_auth_dialog()
 
     def show_screen_auth_dialog(self):
-        """开启实时截图前必须输入当前系统锁屏/登录密码（PAM 实时校验，无常量）。"""
-        if screen_auth is None:
-            self._show_error("不可用", "缺少 screen_auth 模块")
-            return
+        """开启实时截图前输入服务端所在机器的系统锁屏密码（服务端 PAM 实时校验，无常量）。"""
         if not self.running or self.ws is None:
             self._show_error("错误", "请先登录")
             return
-        dlg = self._create_modal_window("系统锁屏口令验证", 420, 260)
+        dlg = self._create_modal_window("服务端系统锁屏口令验证", 440, 260)
         box = dlg.get_child()
         box.set_spacing(10)
         box.append(Gtk.Label(
-            label="实时屏幕共享可让对方获取本机画面，属高危操作。\n"
-                  "请输入当前系统锁屏密码以授权（随系统密码更改而同步变化）。",
+            label="实时屏幕共享将采集服务端所在机器的画面（独立截图表、30 天清理），"
+                  "仅回显本人与指定 Agent、不发给聊天对方，属高危操作。\n"
+                  "请输入服务端机器的系统锁屏密码以授权（随服务端系统密码更改而同步变化）。",
             wrap=True, halign=Gtk.Align.START,
         ))
         pw_entry = Gtk.PasswordEntry()
-        pw_entry.set_placeholder_text("系统锁屏密码")
+        pw_entry.set_placeholder_text("服务端机器系统锁屏密码")
         pw_entry.connect("activate", lambda e: btn_ok.clicked())
         box.append(pw_entry)
 
@@ -3237,86 +3234,42 @@ class AgentChatGUI:
                 interval = max(2, min(300, int(interval_entry.get_text().strip() or "20")))
             except ValueError:
                 interval = 20
-            btn_ok.set_sensitive(False)
-            btn_ok.set_label("正在校验系统密码…")
-
-            def verify():
-                ok, detail = screen_auth.verify_system_password(pw)
-                GLib.idle_add(_after_verify, ok, detail, agent_id, interval)
-
-            threading.Thread(target=verify, daemon=True).start()
-
-        def _after_verify(ok, detail, agent_id, interval):
-            btn_ok.set_sensitive(True)
-            btn_ok.set_label("验证并开启")
-            if not ok:
-                self._set_status(detail)
+            if not pw:
+                self._set_status("请输入服务端机器的系统锁屏密码")
                 return
             dlg.close()
-            self._start_screen_share(agent_id, interval)
+            self._start_screen_share(agent_id, interval, pw)
             return False
 
         btn_cancel.connect("clicked", on_cancel)
         btn_ok.connect("clicked", on_ok)
         dlg.present()
 
-    def _start_screen_share(self, agent_id="", interval_sec=20):
-        to_id = self.to_combo.get_active_text() or self.current_session
-        if not to_id:
-            self._show_error("错误", "请先选择接收者")
-            return
-        target_type = "group" if self.session_type == "group" else "private"
+    def _start_screen_share(self, agent_id="", interval_sec=20, password=""):
+        # 采集服务端所在机器画面；owner_id = target_id = 发起者本人，不指定聊天对方。
+        # 密码只经 WS 交服务端 PAM 实时校验，不落盘、不进聊天记录。
         self.send({
             "type": "screen_start",
             "from": self.my_id,
-            "to": to_id,
-            "target_id": to_id,
-            "target_type": target_type,
+            "to": self.my_id,
+            "target_id": self.my_id,
+            "target_type": "private",
             "agent_id": agent_id,
             "interval_sec": interval_sec,
+            "password": password,
         })
-        # share_id 由 screen_start_result 回填后启动抓帧线程
         self._pending_share = {
-            "to": to_id, "target_type": target_type,
             "agent_id": agent_id, "interval_sec": interval_sec,
         }
 
     def _on_screen_start_result(self, data):
-        # 由消息循环在 screen_start_result.success 时调用
+        # 画面由服务端定时采集并广播 screen_frame，客户端不抓帧、不上传
         share_id = data.get("share_id", "")
         if not share_id:
             return
         self.screen_share_id = share_id
         self.screen_share_stop.clear()
         self._refresh_screen_share_button()
-        pending = getattr(self, "_pending_share", {})
-        self.screen_share_thread = threading.Thread(
-            target=self._screen_capture_loop,
-            args=(share_id, pending.get("to", ""), max(2, int(pending.get("interval_sec") or 20))),
-            daemon=True,
-        )
-        self.screen_share_thread.start()
-
-    def _screen_capture_loop(self, share_id, to_id, interval_sec):
-        """低帧率连拍：走 /screen/upload，服务端落 screen_frames 并广播 screen_frame。"""
-        frame_interval = min(2.0, max(1.0, interval_sec / 3.0))
-        while not self.screen_share_stop.is_set() and self.screen_share_id == share_id:
-            t0 = time.time()
-            try:
-                png = screen_auth.capture_screen(max_width=720)
-                if png:
-                    resp = requests.post(
-                        f"{self._http_base()}/screen/upload",
-                        params={"from": self.my_id, "share_id": share_id},
-                        files={"file": (f"screen_{int(t0)}.png", png, "image/png")},
-                        timeout=(10, 60),
-                    )
-                    data = resp.json()
-                    if not data.get("success"):
-                        GLib.idle_add(self._set_status, f"屏幕帧上传失败：{data.get('msg')}")
-            except Exception as e:
-                GLib.idle_add(self._set_status, f"屏幕采集失败：{e}")
-            time.sleep(max(0.1, frame_interval - (time.time() - t0)))
 
     def stop_screen_share(self):
         if not self.screen_share_id:
