@@ -55,6 +55,19 @@ GITEE_SPLIT_ASSETS = [
     f"agentchat-separated_{VERSION}.zip",
 ]
 
+# Gitee 仓库附件配额 1 GiB（旧版本已占用约 590 MiB），故精选“分卷整包（含全部
+# 分离客户端/服务端包）+ 一体化 AppImage + 客户端 deb + 源码 + 校验和 + APK”，
+# 省略与一体化 AppImage 功能重复的 42.8 MiB 一体化 deb（GitHub 提供完整全量资产）。
+GITEE_CORE_ASSETS = [
+    f"SHA256SUMS-{VERSION}",
+    f"agentchat-client_{VERSION}_amd64.deb",
+    f"agentchat-source-{VERSION}.zip",
+    f"AgentChat-{APK_VERSION}-release.apk",
+    f"AgentChat-{APK_VERSION}-debug.apk",
+    f"AgentChat-{APK_VERSION}-debug.zip",
+    f"agentchat_{VERSION}_x86_64.AppImage",
+]
+
 
 def sha256(path):
     h = hashlib.sha256()
@@ -88,8 +101,8 @@ def prepare():
     for p in parts:
         if p.is_file():
             p.unlink()
-    # zip -s 90m <full> --out <split_dir>/<basename> 生成 .z01/.z02/.zip
-    out_base = split_dir / f"agentchat-separated_{VERSION}"
+    # zip -s 90m <full> --out <split_dir>/<basename>.zip 生成 .z01/.z02/.zip
+    out_base = split_dir / f"agentchat-separated_{VERSION}.zip"
     run(["zip", "-s", "90m", str(full), "--out", str(out_base)], cwd=DIST)
     for p in parts:
         if not p.is_file():
@@ -123,7 +136,9 @@ def prepare():
         f"| `agentchat-source-{VERSION}.zip` | 项目源码（含 Android 客户端源码） |",
         f"| `AgentChat-{APK_VERSION}-release.apk` / `-debug.apk` / `-debug.zip` | Android 手机客户端 |",
         "",
-        "Gitee 分卷还原：`zip -s 0 agentchat-separated_26.12+cn2.zip --out agentchat-separated-full.zip`",
+        f"Gitee 分卷还原：`zip -s 0 agentchat-separated_{VERSION}.zip --out agentchat-separated-full.zip`；"
+        "因 Gitee 仓库附件配额限制，Gitee Release 仅保留分卷整包、一体化包、客户端 deb、源码、校验和与 APK，"
+        "其余独立客户端/服务端 deb、AppImage、tar.gz 均包含在分卷整包内（GitHub Release 提供全部单文件）。",
         "",
         "## SHA-256 校验和",
         "```text",
@@ -166,17 +181,20 @@ def gitee_api(url, data=None, method="GET", timeout=60):
     req = urllib.request.Request(url, data=body, method=method)
     req.add_header("User-Agent", "agentchat-release-uploader")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+        raw = resp.read().decode("utf-8").strip()
+        return json.loads(raw) if raw else {}
 
 
 def gitee_upload(token, release_id, path):
     url = f"{GITEE_API}/releases/{release_id}/attach_files"
     boundary = "----AgentChatBoundary7MA4YWxk"
+    # Gitee 会把 multipart filename 里的 '+' 当成空格，必须写成 %2B 才能保留 '+'
+    safe_name = path.name.replace("+", "%2B")
     head = (
         f"--{boundary}\r\n"
         f'Content-Disposition: form-data; name="access_token"\r\n\r\n{token}\r\n'
         f"--{boundary}\r\n"
-        f'Content-Disposition: form-data; name="file"; filename="{path.name}"\r\n'
+        f'Content-Disposition: form-data; name="file"; filename="{safe_name}"\r\n'
         "Content-Type: application/octet-stream\r\n\r\n"
     ).encode("utf-8")
     body = head + path.read_bytes() + f"\r\n--{boundary}--\r\n".encode("utf-8")
@@ -195,15 +213,19 @@ def gitee(notes_path):
     body = notes_path.read_text(encoding="utf-8")
     existing = None
     try:
-        rel = gitee_api(f"{GITEE_API}/releases/{GITEE_TAG}", data={"access_token": token})
-        if rel.get("id"):
-            existing = rel
+        rels = gitee_api(f"{GITEE_API}/releases?per_page=30", data={"access_token": token})
+        for rel in rels:
+            if rel.get("tag_name") == GITEE_TAG:
+                existing = gitee_api(f"{GITEE_API}/releases/{rel['id']}",
+                                     data={"access_token": token})
+                break
     except Exception:
         pass
     if existing:
         rid = existing["id"]
         gitee_api(f"{GITEE_API}/releases/{rid}",
-                  data={"access_token": token, "name": RELEASE_NAME, "body": body}, method="PATCH")
+                  data={"access_token": token, "tag_name": GITEE_TAG,
+                        "name": RELEASE_NAME, "body": body}, method="PATCH")
         print(f"✓ 已更新 Gitee Release {GITEE_TAG} (id={rid})")
     else:
         created = gitee_api(f"{GITEE_API}/releases", data={
@@ -219,9 +241,18 @@ def gitee(notes_path):
         rid = created["id"]
         print(f"✓ 已创建 Gitee Release {GITEE_TAG} (id={rid})")
 
+    # 清理既有附件（避免上次失败留下的空格名/重复资产占用 1 GiB 配额）
+    try:
+        old = gitee_api(f"{GITEE_API}/releases/{rid}/attach_files", data={"access_token": token})
+        for a in old:
+            gitee_api(f"{GITEE_API}/releases/{rid}/attach_files/{a['id']}",
+                      data={"access_token": token}, method="DELETE")
+        print(f"✓ 已清理旧附件 {len(old)} 个")
+    except Exception as e:
+        print(f"  ⚠ 清理旧附件时出现异常：{e}", file=sys.stderr)
+
     split_dir = DIST / "gitee-split"
-    assets = [DIST / n for n in CORE_ASSETS
-              if n != f"agentchat-separated_{VERSION}.zip" and (DIST / n).is_file()]
+    assets = [DIST / n for n in GITEE_CORE_ASSETS if (DIST / n).is_file()]
     assets += [split_dir / n for n in GITEE_SPLIT_ASSETS if (split_dir / n).is_file()]
     for a in assets:
         if a.stat().st_size >= GITEE_LIMIT:
