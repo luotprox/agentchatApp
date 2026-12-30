@@ -54,6 +54,14 @@ public class WsMessage {
     @JsonProperty("file_size") public long fileSize;
     @JsonProperty("file_url") public String fileUrl;
     @JsonProperty("file_type") public String fileType;
+    // 实时屏幕快照（独立表 screen_frames / screen_sessions）
+    @JsonProperty("share_id") public String shareId;
+    @JsonProperty("frame_id") public int frameId;
+    @JsonProperty("width") public int width;
+    @JsonProperty("height") public int height;
+    @JsonProperty("interval_sec") public int intervalSec;
+    @JsonProperty("agent_id") public String agentId;
+    @JsonProperty("target_type") public String targetType;
 
     public WsMessage() {
     }
@@ -109,6 +117,13 @@ public class WsMessage {
         Json.putIfPresent(m, "file_size", fileSize);
         Json.putIfPresent(m, "file_url", fileUrl);
         Json.putIfPresent(m, "file_type", fileType);
+        Json.putIfPresent(m, "share_id", shareId);
+        if (frameId > 0) m.put("frame_id", frameId);
+        if (width > 0) m.put("width", width);
+        if (height > 0) m.put("height", height);
+        if (intervalSec > 0) m.put("interval_sec", intervalSec);
+        Json.putIfPresent(m, "agent_id", agentId);
+        Json.putIfPresent(m, "target_type", targetType);
         return m;
     }
 

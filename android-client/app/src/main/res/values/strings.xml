@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AgentChat</string>
+    <!-- 首次安装的默认服务器地址：当前宿主机局域网 IP。换网络时改这里或在登录页直接修改。 -->
+    <string name="default_server">192.168.108.126:8765</string>
+</resources>

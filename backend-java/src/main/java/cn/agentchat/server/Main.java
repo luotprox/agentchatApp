@@ -52,7 +52,7 @@ public final class Main {
                     container.setIdleTimeout(Duration.ZERO);
                     container.addMapping("/ws", (req, resp, cb) -> new WsEndpoint(router, presence));
                 });
-        ws.setHandler(new HttpRoutes(cfg, ds));
+        ws.setHandler(new HttpRoutes(cfg, ds, router.screen()));
         context.setHandler(ws);
 
         server.start();

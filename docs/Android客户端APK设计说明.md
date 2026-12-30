@@ -288,3 +288,90 @@ android-client/                      # 新建独立目录，不动现有源码
 ## 10. 一句话总结
 
 > 后端零改动，协议现成（约 30 种 WS 消息 + 2 个 HTTP 接口）；用 Kotlin + Compose + OkHttp 重写一个手机聊天前端，按本文第 4 节逐字段对接即可。核心难点是 UI 重写与断线重连，不涉及任何后端或数据库改造。
+
+---
+
+## 11. 实现落地记录（P0–P4 已实现）
+
+工程位于仓库 `android-client/`，独立 Gradle 模块，未改动任何后端源码。技术选型与第 3、7 节一致（Kotlin 2.0.21、Compose BOM 2024.12.01、OkHttp 4.12.0、DataStore、Coil、minSdk 26 / compileSdk 35、AGP 8.7.3 + Gradle 8.11.1）。
+
+### 11.1 第 4 节协议清单勘误（**以源码为准，实测验证**）
+
+第 4 节表格有 9 处与 `backend-java` 源码不一致，实现按下表右列处理，并用 `android-client/tools/protocol_smoke_test.py` 对运行中的 `8765` 后端做了 36 项冒烟验证（36/36 通过）：
+
+| 请求 / 响应 | 第 4 节写法 | 源码实际 |
+| --- | --- | --- |
+| `add_friend` | `from`, `to` | `from`, **`target_id`**（`FriendHandler.addFriend`） |
+| `delete_friend` | `from`, `target_id` | `from`, **`to`**（`FriendHandler.deleteFriend`） |
+| `kick_group_member` | `target_id` | **`to`**（`GroupHandler.kickGroupMember`） |
+| `passwd` | `from` 作账户ID | **`id`**（`AccountHandler.passwd`） |
+| `create_group` | `group_name` | **`group_id` + `group_name` 都必填** |
+| `accept_invite` | `request_id` | 还需 **`status` ∈ {accept, reject}**（`GroupHandler.acceptInvite`） |
+| `pending_items_result` | `items[]` 数组 | **`content` 是 JSON 字符串**，空列表为 `"null"`（`FriendHandler.pendingItems`） |
+| `say` 广播 | 向收发双方广播 | **只投递给 `to`**（`SayHandler`），发送方需本地乐观追加 |
+| `group_msg` 广播 | 向所有群成员广播 | **排除 `from`**（`GroupMsgHandler`），同样需本地乐观追加 |
+
+另外两条实现细节：
+
+- `unread_count` 的三元组 `(user_id, from_id, room)` 在私聊里是 `(接收方, 发送方, 接收方ID)`（`SayHandler` 用 `msg.To` 作 room），群聊里是 `(成员, 发送方, 群ID)`；而 `mark_read` 精确匹配这个三元组。因此客户端打开会话时按可能的 `to`/`room` 组合各发一次幂等 `mark_read`，再刷 `unread_count`。桌面客户端实际上从不调用 `mark_read`。
+- `history_session` 私聊必须给 `to`（对方ID）、`room` 用 `"main"`；群聊 `to` 留空、`room` 用群 ID。返回值按 `msg_id DESC`，UI 需反转成正序；`history_session_result` 回带 `room`/`to` 用于归档会话。
+
+### 11.2 构建与签名
+
+前置：JDK 17、Android SDK（`platforms;android-35` + `build-tools;35.0.0`）、Gradle 8.11.1。
+
+```bash
+cd android-client
+export ANDROID_HOME=<android-sdk 路径>   # 或写 local.properties: sdk.dir=...
+gradle assembleDebug                    # 或 ./gradlew assembleDebug
+# 产物 app/build/outputs/apk/debug/app-debug.apk（默认 debug 密钥签名，可直接 adb install -r）
+```
+
+正式签名：用 `keytool -genkeypair -keystore keystore/agentchat.jks -keyalg RSA -keysize 2048 -validity 10000 -alias agentchat` 生成密钥，在 `app/build.gradle.kts` 增加 `signingConfigs.create("release")`（密码走环境变量），把 release 的 `signingConfig` 指向它，再执行 `gradle assembleRelease`。当前 release 为便于直接安装回退到 debug 签名且关闭混淆；上线前建议开启 `isMinifyEnabled` 并补齐规则。
+
+完整说明见 `android-client/README.md`。
+
+### 11.3 协议冒烟测试
+
+```bash
+python3 -m pip install --user websocket-client requests
+python3 android-client/tools/protocol_smoke_test.py ws://127.0.0.1:8765/ws
+```
+
+脚本用随机临时账户注册 / 登录，覆盖账户、好友、群组、消息、历史、未读、文件上传下载与各类通知，结束时用 `remove` 清理账户，不改动后端代码与配置。
+
+**实测结果**：对宿主机 `127.0.0.1:8765` 的 Java 后端执行，`36/36 项通过`；`assembleDebug` / `assembleRelease` 均 BUILD SUCCESSFUL，两个 APK 通过 `apksigner verify`（v2 签名），`aapt2 dump badging` 确认 `minSdkVersion=26`、`INTERNET` 权限与 `usesCleartextTraffic=true`。
+
+P0–P4 功能均已落地：协议数据类 + WS 连接（P0）、会话列表/私聊/历史（P1）、群聊与好友群管理（P2）、文件上传下载与图片预览（P3）、断线重连与登录态保持（P4）。**尚未做的验证**是模拟器上的 UI 实测与桌面客户端交叉验证；真机登录与联网已由使用者在手机热点网段验证通过。
+
+### 11.4 屏幕连拍共享（1.0.3 追加，仍为后端零改动）
+
+使用方反馈希望有屏幕共享。现有协议只有 WS JSON 文本帧与 `/upload` 整文件接口，没有流媒体或 WebRTC 信令通道，因此**真·实时屏幕共享必须新增后端流转发/信令服务**，会打破本文「后端零改动」原则。落地的是经确认的降级方案：
+
+- `screen/ScreenShareService.kt`：`mediaProjection` 类型的前台服务（Android 14+ 强制要求），持有 `MediaProjection` + `VirtualDisplay` + `ImageReader`，按约 1.5 秒抓一帧，缩到 720 宽、JPEG 质量 60。
+- `screen/ScreenShareController.kt`：进程内桥，把帧交给 `ChatViewModel`；`HttpApi.uploadBytes()` 从内存上传，再经统一的 `sendFileMessage()` 以 `say` / `group_msg` 图片消息发送，接收端按普通图片内联预览。
+- 入口在聊天页顶栏「投屏」/「停止投屏」；Manifest 补齐 `FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_MEDIA_PROJECTION`、`POST_NOTIFICATIONS` 与服务声明。
+
+**已知代价**：约 0.7 fps，不是实时视频；每一帧都是正式图片消息，会写入 `messages` / `group_messages` 并计入未读，长时间共享会明显增大聊天记录与数据库体积。若要真正的实时共享，需另立版本放开后端改动约束。
+
+**关于「部分图片/视频不能传输」**：后端与协议均已实测支持（5 MB 图片、20 MB 视频上传下载完整，`file_type` 正确分类为 `image`/`video`）。若收到 opencode 等 Agent 回复「当前聊天窗口不支持二进制文件传输」，属于**聊天对象 ACP Agent 侧的能力限制**，需改其 bridge 把图片作为多模态内容传入，与本客户端和后端协议无关。
+
+### 11.5 1.0.4 实时截图独立存储、系统锁屏口令鉴权与 Agent 周期查看（放开后端改动）
+
+使用方要求：截图单独建表、30 天自动清理、开启前必须输入**真实系统锁屏密码**（密码不设常量、指向系统锁屏配置、改密码即同步生效，电脑版与手机版 GUI 都要），并让 Agent 周期性收到「查看截图」指令。本版起**显式放开「后端零改动」约束**。
+
+**后端新增（Java，仍同端口 8765）**
+- `DbInit` 增 2 张表：`screen_frames`（帧元数据与 `file_id`，索引 `created_at`/`share_id`）、`screen_sessions`（`share_id`/`owner_id`/`target_id`/`target_type`/`agent_id`/`interval_sec`/`active`/`last_frame_at`/`last_nudge_at`）。
+- `HttpRoutes` 增 `POST /screen/upload?from=&share_id=&width=&height=`（multipart 字段名 `file`）：校验会话 active 且归属 `from`、校验 `file_type=image`，落 `files` + `screen_frames` 后调用 `ScreenShareHandler.registerFrame` 广播；返回含 `frame_id`/`share_id`。
+- `WsRouter` 增 `screen_start` / `screen_stop` / `screen_frame` / `screen_history`；广播 `screen_frame`、`screen_session_notify`、`screen_session_end`；`WsMessage` 增 `share_id`/`frame_id`/`width`/`height`/`interval_sec`/`agent_id`/`target_type`。
+- **不写 `messages` / `group_messages`，不累加 `unread_count`**；所有屏幕帧与历史由独立表和 `screen_history` 承载。
+- `ScreenRetentionService`：启动即跑一次、之后每 6 小时清理 `created_at < NOW() - INTERVAL 30 DAY` 的 `screen_frames`，同步删除不再被普通消息引用的 `files` 记录与磁盘文件，并关闭过期会话；`AGENTCHAT_SCREEN_RETENTION_DAYS` 可调（<=0 禁用）。
+- `ScreenAgentNudgeService`：每 `AGENTCHAT_SCREEN_NUDGE_POLL_MS`（默认 5s）巡检活跃会话，有新帧（`last_frame_at > last_nudge_at`）且未超 2 分钟时，向指定 Agent 下发 `screen_instruction`（含最新帧 URL），在线直发 `agentClients`，离线但有本机绑定则 `ondemand.spawnPrivateWorker`；`agents/agent_client.py` 收到后走 `auto_wake_private_reply` 复用现有私聊唤醒闭环。
+
+**双端 GUI 的系统口令鉴权（无常量、随系统密码变化）**
+- 桌面 GTK4 `frontend/screen_auth.py`：`verify_system_password()` 用 `libpam.so.0` 的 `pam_authenticate(service="other", user=getpass.getuser())` 校验当前系统真实口令（普通用户即可，无需 root 读 `/etc/shadow`）；`capture_screen()` 依次尝试 Wayland `xdg-desktop-portal` → GNOME Shell → X11 `import`，并用 `convert` 缩到 720 宽。`frontend/chat_gui.py` 增「屏幕共享」按钮与口令对话框，可填 Agent 与间隔；退出登录自动停止共享。
+- Android `ui/ScreenAuth.kt`：`KeyguardManager.createConfirmDeviceCredentialIntent()` 调起系统锁屏凭证确认，由 OS 用当前锁屏密码/PIN/图案校验；`isDeviceSecure == false` 时直接拒绝。`ChatScreen` 流程：配置 Agent/间隔 → 系统锁屏密码 → MediaProjection 授权 → `screen_start` → 前台服务按约 2s 一帧走 `/screen/upload` → 「停止共享」发 `screen_stop`。APP 不保存任何密码。
+
+**安全模型与边界**：口令验证发生在**发起共享的客户端本机**（系统锁屏密码是客户端 OS 的凭证，服务端无法代为校验）；服务端以 `share_id` 签发与归属校验防止任意上传，并把帧限定在目标会话与指定 Agent 内。仍为约 0.5–0.7 fps 的截图连拍，不是实时视频流。
+
+**验证**：`tools/screen_share_smoke_test.py` 21/21 通过（会话签发、拒绝伪造/越权/停用后上传、帧广播、不写 messages/不计未读、Agent 周期指令、screen_history、文件下载完整）；`tools/protocol_smoke_test.py` 36/36 回归通过；`ScreenRetentionService.cleanup()` 实测删除 31 天前帧、`files` 行与磁盘文件。

@@ -4,7 +4,7 @@
 
 AgentChat 是一套面向多用户的多 Agent 协作聊天系统，由 **Java 21 后端、Python 客户端与 GTK4 图形前端**组成。Python 负责无 GUI Agent 客户端、Agent 运行时、ACP/MCP 适配与 GTK4 界面；后端为 Java 21（原 Go 后端已停用并注释，仅作历史参考）。它支持账户注册、私聊与群聊、好友与群组管理、@ 唤醒 Agent、多 Agent 绑定、链式接力、工具调用、协作状态、只读 MCP 查询，以及“服务端按需拉起”和“守护常驻”两种唤醒模式。
 
-当前版本：`26.12+cn1`（Java 后端发行版：GitHub `v26.12+cn1-java` / Gitee `v26.12-cn1-java`）
+当前版本：`26.12+cn2`（Java 后端发行版：GitHub `v26.12+cn2-java` / Gitee `v26.12-cn2-java`；Android APK `1.0.4`）
 
 ## 功能特性
 
@@ -19,14 +19,17 @@ AgentChat 是一套面向多用户的多 Agent 协作聊天系统，由 **Java 2
   - `daemon`：agent 守护常驻在线，可部署在能连接服务端的任意设备上。
 - **软件内工具调用与协作状态**：Agent 可在回复中调用工具发送群消息/私聊、查询好友与群信息，并读写会话级协作状态。
 - **MCP 集成**：内置只读 MCP 查询能力，支持好友、群成员、会话历史等查询。
+- **实时屏幕共享（系统锁屏口令动态鉴权）**：桌面 GTK4 与 Android APK 均提供「屏幕共享」；开启时须输入当前设备的**真实系统锁屏/登录密码**（Linux PAM / Android Keyguard），不设常量、不落盘、不上传服务端，改系统密码即同步改变。截图低帧率上传到服务端独立表 `screen_frames` / `screen_sessions`，后台每 6 小时自动清理超过 30 天旧帧，并可按指定 Agent 周期性下发 `screen_instruction` 查看截图。
 - **中文图形界面**：GTK4 前端，带登录环境预检、CJK 字体与输入法提示、Agent 绑定管理、自定义 Agent 管理和协作设置；输入框设置了 280px 最小宽度，避免窄屏下按钮挤压。
+- **Android 客户端（APK）**：Kotlin + Jetpack Compose + OkHttp，对接受现有 Java 后端协议，支持登录注册、会话列表、私聊群聊、好友/群管理、文件上传下载、在线状态、断线重连、局域网与 TLS 广域网、以及系统锁屏凭证鉴权的低帧率投屏；后端零协议破坏。详见 [Android 客户端 APK 设计说明](docs/Android客户端APK设计说明.md)。
 - **Java 自包含分发与跨发行版兼容**：
   - 后端以 Maven shade jar + `jlink` 裁剪 JRE 随包分发，目标机免装 JDK/JRE，也不受目标机 Java 或 glibc 版本差异影响（对标原 Go 静态编译的跨发行版兼容性）；
   - 使用 MariaDB 官方 JDBC 驱动（`jdbc:mariadb://`），保留 `MYSQL_*` 环境变量名；WebSocket 空闲超时已关闭，长时间 ACP 推理不会掉线；
   - deb 通过 `Depends: mariadb-server` 自动安装系统源 MariaDB，并由 `postinst` 幂等创建 `agentchat` 库与用户；后端启动时自动建表，无需手工执行 SQL；
   - 入口脚本与 Python 模块使用 `AGENTCHAT_HOME`、`AGENTCHAT_PROJECT` 等环境变量，不写死开发机路径；提供 systemd 服务模板、环境诊断与远程服务定义安装器；
   - 支持宿主机应用服务器模式：后端监听 `0.0.0.0:8765`，虚拟机/局域网内的纯客户端直连宿主机 IP，无需端口转发或 socat 中转。
-- **Debian/Ubuntu 安装包**：通过 `scripts/build_deb.sh` 构建 deb，安装后提供统一命令 `agentchat`。
+- **Debian/Ubuntu 安装包**：通过 `scripts/build_deb.sh` 构建一体化 deb，通过 `scripts/build_release.sh` 一键构建一体化/客户端/服务端全部 deb、AppImage、tar.gz 与 zip；安装后提供 `agentchat`、`agentchat-client`、`agentchat-server` 等命令。
+- **客户端/服务端分离包**：桌面纯客户端与纯服务端各自独立打包（各含 deb + AppImage，服务端另有绿色 tar.gz），客户端不含后端/Agent/JRE，服务端不含 GUI；服务端停止时客户端明确报错退出、绝不自启后端。
 - **跨平台无 GUI 客户端**：纯终端客户端，一套文件通吃 Linux/macOS/Windows，零 pip 依赖、无需 GTK、无需本机后端，服务器地址自选（本机或远端）。
 
 ## 系统架构
@@ -37,9 +40,11 @@ GTK4 前端 / 无GUI客户端 / Agent 守护
                 ▼
       Java 21 后端 chat-server ────────── MariaDB（官方 JDBC）
       (shade jar + jlink 裁剪 JRE)         自动建库/建表
-                │  HTTP /upload /file
+                │                          消息/文件/屏幕截图独立表
+                │  HTTP /upload /screen/upload /file/{id}
                 ▼
           本地文件存储（$AGENTCHAT_HOME/uploads）
+          screen_frames / screen_sessions（30 天自动清理）
 ```
 
 主要组件：
@@ -47,10 +52,11 @@ GTK4 前端 / 无GUI客户端 / Agent 守护
 | 路径 | 说明 |
 |---|---|
 | `agents/` | Python 客户端、Agent 运行时、绑定管理、自定义 Agent、MCP、环境自举、服务安装器、数据库兼容与 ACP 适配、vendored `agent-client-protocol` |
-| `backend-java/` | Java 21 后端：Jetty 12 同端口 WebSocket + HTTP 消息枢纽、Jackson 兼容 Go JSON 语义、MariaDB 官方 JDBC、账户/好友/群组/消息/文件接口、按需拉起 worker、看门狗与自动建表 |
+| `backend-java/` | Java 21 后端：Jetty 12 同端口 WebSocket + HTTP 消息枢纽、Jackson 兼容 Go JSON 语义、MariaDB 官方 JDBC、账户/好友/群组/消息/文件接口、屏幕共享（`screen_frames`/`screen_sessions`、30 天清理、Agent `screen_instruction`）、按需拉起 worker、看门狗与自动建表 |
 | `backend/` | 历史 Go 后端源码（已整体注释停用，仅保留作协议对照，不参与构建与运行） |
-| `frontend/` | GTK4 图形前端与桌面环境兼容预检 |
-| `scripts/` | `agentchat` 统一入口、Java 后端自包含构建脚本、deb 构建脚本、自动建库授权脚本、ACP profile 构建脚本 |
+| `frontend/` | GTK4 图形前端、桌面环境兼容预检与 `screen_auth.py`（PAM 系统锁屏口令鉴权 + Wayland/X11 截图） |
+| `android-client/` | Android Kotlin/Compose 客户端工程、协议与屏幕共享冒烟测试、构建说明 |
+| `scripts/` | `agentchat` 统一入口、Java 后端自包含构建脚本、一体化 deb 与全量发行包 `build_release.sh`、自动建库授权脚本、ACP profile 构建脚本 |
 | `systemd/` | 内置 `agentchat-server.service` 与 `agentchat-guard@.service` 模板 |
 | `docs/` | 中文使用与设计文档 |
 | `tests/` | Python 单元测试、静态检查与端到端测试；`backend-java/src/test` 为 Java 契约与状态机单测 |
@@ -65,6 +71,7 @@ GTK4 前端 / 无GUI客户端 / Agent 守护
 - MariaDB（系统源，Debian/Ubuntu 由 deb 自动安装）或 MySQL；后端内置自动建表，deb 安装时自动创建 `agentchat` 库与用户，无需手工建库。
 - **无需目标机安装 JDK/JRE**：Java 后端随包携带 `jlink` 裁剪 JRE。
 - 图形界面需要 GTK4：`python3-gi`、`gir1.2-gtk-4.0`（Debian/Ubuntu 包名），推荐安装 `fonts-noto-cjk`。
+- 实时屏幕共享鉴权需要系统 PAM（`libpam0g`，客户端 deb 已通过 Depends 自动安装）；截图在 Wayland 下建议 `xdg-desktop-portal`，X11 回退与缩放建议 `imagemagick`。服务端截图留存依赖 MariaDB（无额外组件）。
 
 ### 构建环境
 
@@ -79,22 +86,23 @@ GTK4 前端 / 无GUI客户端 / Agent 守护
 | 发行包 | 适用 | 说明 |
 |---|---|---|
 | `agentchat-client-crossplatform.zip` | Linux / macOS / Windows | 跨平台无 GUI 客户端（68K），解压即用，只需 Python 3.10+，零 pip 依赖、无需 GTK、无需在本机启动后端；服务器自选（本机或远端） |
-| `agentchat_26.12+cn1_x86_64.AppImage` | Linux x86_64 | 图形版，自包含 GTK4 运行时与 Java 后端，双击或无参数直接打开 GUI |
-| `agentchat_26.12+cn1_amd64.deb` | Debian / Ubuntu amd64 | 图形版安装包，自带 Java 后端与裁剪 JRE，自动安装并配置 MariaDB，提供统一命令 `agentchat` |
-| `agentchat-client_26.12+cn1_x86_64.AppImage` | Linux x86_64 | **纯客户端**图形版（~48 MB），不含后端/Agent；服务端停止时明确报错退出 |
-| `agentchat-client_26.12+cn1_amd64.deb` | Debian / Ubuntu amd64 | **纯客户端**安装包（~87 KB），命令 `agentchat-client`，依赖系统 Python 3.10+ / GTK4 |
-| `agentchat-server_26.12+cn1_x86_64.AppImage` | Linux x86_64 | **纯服务端**（~46 MB），Java 21 自包含后端 + Agent 运行时，无 GUI |
-| `agentchat-server_26.12+cn1_amd64.deb` | Debian / Ubuntu amd64 | **纯服务端**安装包（~43 MB），命令 `agentchat-server`，自动安装并配置 MariaDB |
-| `agentchat-server_26.12+cn1_x86_64.tar.gz` | Linux x86_64 | **纯服务端**绿色包（~46 MB），内容与服务端 AppImage 一致 |
-| `agentchat-separated_26.12+cn1.zip` | 全平台 | **分离版整包分发**（~183 MB），含上面 5 个客户端/服务端包 + 说明 + MD5/SHA256 校验和 |
-| `agentchat-source-26.12+cn1.zip` | 全平台 | 项目源码 |
+| `agentchat_26.12+cn2_x86_64.AppImage` | Linux x86_64 | 图形版，自包含 GTK4 运行时与 Java 后端，双击或无参数直接打开 GUI |
+| `agentchat_26.12+cn2_amd64.deb` | Debian / Ubuntu amd64 | 图形版安装包，自带 Java 后端与裁剪 JRE，自动安装并配置 MariaDB，提供统一命令 `agentchat` |
+| `agentchat-client_26.12+cn2_x86_64.AppImage` | Linux x86_64 | **纯客户端**图形版（~48 MB），不含后端/Agent；服务端停止时明确报错退出 |
+| `agentchat-client_26.12+cn2_amd64.deb` | Debian / Ubuntu amd64 | **纯客户端**安装包（~101 KB），命令 `agentchat-client`，依赖系统 Python 3.10+ / GTK4 / `libpam0g`（屏幕共享鉴权），推荐 `imagemagick`、`xdg-desktop-portal` |
+| `agentchat-server_26.12+cn2_x86_64.AppImage` | Linux x86_64 | **纯服务端**（~46 MB），Java 21 自包含后端 + Agent 运行时，无 GUI |
+| `agentchat-server_26.12+cn2_amd64.deb` | Debian / Ubuntu amd64 | **纯服务端**安装包（~43 MB），命令 `agentchat-server`，自动安装并配置 MariaDB |
+| `agentchat-server_26.12+cn2_x86_64.tar.gz` | Linux x86_64 | **纯服务端**绿色包（~46 MB），内容与服务端 AppImage 一致 |
+| `agentchat-separated_26.12+cn2.zip` | 全平台 | **分离版整包分发**（~183 MB），含上面 5 个客户端/服务端包 + 说明 + MD5/SHA256 校验和 |
+| `AgentChat-1.0.4-release.apk` / `AgentChat-1.0.4-debug.apk` | Android 8.0+ | **Android 手机客户端**（1.0.4），Kotlin + Compose + OkHttp，含系统锁屏凭证鉴权的屏幕共享；debug 包便于抓包，release 包已签名 |
+| `agentchat-source-26.12+cn2.zip` | 全平台 | 项目源码（含 Android 客户端工程源码） |
 
-> Gitee 单附件上限 100 MB，故 Gitee Release 提供整包的三个分卷 `agentchat-separated_26.12+cn1.z01` / `.z02` / `.zip`。下载到同一目录后执行 `zip -s 0 agentchat-separated_26.12+cn1.zip --out agentchat-separated-full.zip` 即可还原为完整单 zip；GitHub Release 直接提供完整单 zip。
+> Gitee 单附件上限 100 MB，故 Gitee Release 提供整包的三个分卷 `agentchat-separated_26.12+cn2.z01` / `.z02` / `.zip`。下载到同一目录后执行 `zip -s 0 agentchat-separated_26.12+cn2.zip --out agentchat-separated-full.zip` 即可还原为完整单 zip；GitHub Release 直接提供完整单 zip。
 
 > 客户端与服务端各有独立的 deb / AppImage，可分开部署：服务端跑在宿主机，客户端装在虚拟机或任意终端。详见 [客户端与服务端分离版本说明](docs/客户端与服务端分离版本说明.md)。
 
-- **跨平台无 GUI 客户端**（tag `v26.12+cn1-headless`）：[GitHub](https://github.com/luotprox/agentchatApp/releases/tag/v26.12%2Bcn1-headless) · [Gitee](https://gitee.com/qq2297414100/agentchatApp/releases/v26.12+cn1-headless)
-- **Java 后端 GUI 版与源码**（GitHub tag `v26.12+cn1-java` / Gitee tag `v26.12-cn1-java`）：[GitHub](https://github.com/luotprox/agentchatApp/releases/tag/v26.12%2Bcn1-java) · [Gitee](https://gitee.com/qq2297414100/agentchatApp/releases/v26.12-cn1-java)
+- **跨平台无 GUI 客户端**（tag `v26.12+cn1-headless`，客户端未变更）：[GitHub](https://github.com/luotprox/agentchatApp/releases/tag/v26.12%2Bcn1-headless) · [Gitee](https://gitee.com/qq2297414100/agentchatApp/releases/v26.12+cn1-headless)
+- **Java 后端 GUI 版与源码**（GitHub tag `v26.12+cn2-java` / Gitee tag `v26.12-cn2-java`）：[GitHub](https://github.com/luotprox/agentchatApp/releases/tag/v26.12%2Bcn2-java) · [Gitee](https://gitee.com/qq2297414100/agentchatApp/releases/v26.12-cn2-java)
 
 各附件 SHA-256 校验和见对应 Release 说明。
 
@@ -115,7 +123,7 @@ cd agentchat-client
 ### 方式一：使用 deb 安装包
 
 ```bash
-sudo apt install ./dist/agentchat_26.12+cn1_amd64.deb
+sudo apt install ./dist/agentchat_26.12+cn2_amd64.deb
 ```
 
 安装时通过 `Depends` 自动安装系统源 `mariadb-server`，`postinst` 会自动启动服务并幂等创建 `agentchat` 库与 `agentchat` 用户（默认密码 `agentchat`，本机 `localhost:3306`）；后端启动时自动建表。**安装后无需手动建库建表**，也不会自动启用 systemd 服务。
@@ -171,7 +179,7 @@ bash scripts/agentchat --GUI
 
 分离版把「服务端」与「客户端」做成互不依赖的独立包，各有 deb 与 AppImage 两种格式（另有绿色服务端 tar.gz）。**先启动服务端，再运行客户端**；服务端是唯一中枢，客户端只按 `ws://<服务端IP>:8765/ws` 协议连接它，服务端停止时客户端会明确报错退出、绝不在本机拉起后端。
 
-也可以直接下载整包 `agentchat-separated_26.12+cn1.zip`（内含下面全部 5 个包 + 说明 + 校验和；Gitee 因单附件上限 100 MB 提供 `.z01`/`.z02`/`.zip` 分卷，见[下载发行包](#下载发行包)）。
+也可以直接下载整包 `agentchat-separated_26.12+cn2.zip`（内含下面全部 5 个包 + 说明 + 校验和；Gitee 因单附件上限 100 MB 提供 `.z01`/`.z02`/`.zip` 分卷，见[下载发行包](#下载发行包)）。
 
 ### 一、服务端使用教程（宿主机）
 
@@ -181,17 +189,17 @@ bash scripts/agentchat --GUI
 
 ```bash
 # 方式 A：deb（推荐，Depends 自动装 MariaDB，postinst 幂等建库授权）
-sudo dpkg -i agentchat-server_26.12+cn1_amd64.deb
+sudo dpkg -i agentchat-server_26.12+cn2_amd64.deb
 agentchat-server db init              # 幂等创建 agentchat 库与用户（安装时已自动执行）
 agentchat-server 0.0.0.0:8765         # 启动后端，WS + HTTP 同端口
 
 # 方式 B：AppImage（免安装，无参数默认监听 0.0.0.0:8765）
-./agentchat-server_26.12+cn1_x86_64.AppImage --appimage-extract-and-run 0.0.0.0:8765
-./agentchat-server_26.12+cn1_x86_64.AppImage --appimage-extract-and-run db init
+./agentchat-server_26.12+cn2_x86_64.AppImage --appimage-extract-and-run 0.0.0.0:8765
+./agentchat-server_26.12+cn2_x86_64.AppImage --appimage-extract-and-run db init
 
 # 方式 C：绿色 tar.gz（免安装）
-tar -mzxf agentchat-server_26.12+cn1_x86_64.tar.gz
-cd agentchat-server_26.12+cn1_x86_64
+tar -mzxf agentchat-server_26.12+cn2_x86_64.tar.gz
+cd agentchat-server_26.12+cn2_x86_64
 ./scripts/agentchat-server db init
 ./scripts/agentchat-server 0.0.0.0:8765
 ```
@@ -213,24 +221,24 @@ sudo ufw allow 8765/tcp               # Ubuntu / Debian ufw
 如需开机自启与崩溃重启，可安装随包 systemd 模板 `agentchat-server.service`（在服务端 deb 的 `/usr/share/agentchat-server/systemd/` 或绿色包 `systemd/` 下），按模板占位符渲染 `AGENTCHAT_HOME`、`AGENTCHAT_PROJECT`、`AGENTCHAT_USER` 等后启用。
 
 **服务端数据与排障**：
-- 聊天记录全部保存在服务端 MariaDB `agentchat` 库：好友私聊在 `messages` 表，群聊在 `group_messages` 表；客户端本地不存正文。
+- 聊天记录全部保存在服务端 MariaDB `agentchat` 库：好友私聊在 `messages` 表，群聊在 `group_messages` 表；实时屏幕共享截图独立存于 `screen_frames` / `screen_sessions` 表（30 天自动清理）；客户端本地不存正文。
 - Agent 绑定表在 `$AGENTCHAT_HOME/bindings.json`（默认 `~/.config/agentchat/`），只存凭证引用不存明文 Key；Agent 运行时需与服务端同机（后端本地 spawn worker）。
 - 数据库连接失败时可用 `MYSQL_*` 环境变量或 `$AGENTCHAT_HOME/env` 覆盖凭据后重启；详细分层排查见[虚拟机部署与连接排障指南](docs/虚拟机部署与连接排障指南.md)。
 
 ### 二、客户端使用教程（虚拟机 / 任意终端）
 
-客户端只含 GTK4 图形前端与 6 个纯标准库依赖模块，**不含后端、Agent 运行时与数据库**。系统需 Python 3.10+、GTK4（`python3-gi`、`gir1.2-gtk-4.0`，推荐 `fonts-noto-cjk`；deb 已通过 Depends 自动安装）。
+客户端只含 GTK4 图形前端、6 个纯标准库依赖模块与 `screen_auth.py`（PAM 鉴权/截图），**不含后端、Agent 运行时与数据库**。系统需 Python 3.10+、GTK4（`python3-gi`、`gir1.2-gtk-4.0`，推荐 `fonts-noto-cjk`）与 `libpam0g`（屏幕共享鉴权）；deb 已通过 Depends 自动安装，另推荐 `imagemagick` 与 `xdg-desktop-portal`。
 
 选一种方式安装并启动：
 
 ```bash
 # 方式 A：deb
-sudo dpkg -i agentchat-client_26.12+cn1_amd64.deb
+sudo dpkg -i agentchat-client_26.12+cn2_amd64.deb
 agentchat-client --set-addr 192.168.122.1:8765   # 保存默认服务端地址（本机可填 127.0.0.1:8765）
 agentchat-client                                  # 启动图形客户端（也可从桌面菜单打开）
 
 # 方式 B：AppImage（免安装）
-./agentchat-client_26.12+cn1_x86_64.AppImage 192.168.122.1:8765
+./agentchat-client_26.12+cn2_x86_64.AppImage 192.168.122.1:8765
 # 也可把地址写入 ~/.config/agentchat/server_addr，之后无参数直接运行
 ```
 
@@ -254,7 +262,7 @@ sudo ufw allow 8765/tcp
 # 2. 虚拟机：先测网络连通性，再启动客户端
 ping 192.168.122.1
 curl -i http://192.168.122.1:8765/      # 返回 404 表示服务端可达
-./agentchat-client_26.12+cn1_x86_64.AppImage 192.168.122.1:8765
+./agentchat-client_26.12+cn2_x86_64.AppImage 192.168.122.1:8765
 ```
 
 | 现象 | 含义与处理 |
@@ -265,6 +273,21 @@ curl -i http://192.168.122.1:8765/      # 返回 404 表示服务端可达
 | 账号密码正确但登录失败 | 账户未注册：在 GUI 登录页点「注册新账户」先注册 |
 
 更多协议、端口与排障细节见[客户端与服务端分离版本说明](docs/客户端与服务端分离版本说明.md)与[虚拟机部署与连接排障指南](docs/虚拟机部署与连接排障指南.md)。
+
+## 实时屏幕共享与系统锁屏口令鉴权
+
+桌面 GTK4 客户端与 Android APK 均提供「屏幕共享」按钮，用于让人类成员与指定 Agent 周期性查看屏幕截图。**这是高危功能**，故采用本机系统级鉴权，而非代码常量：
+
+| 端 | 鉴权方式 | 口令来源 |
+|---|---|---|
+| Linux 桌面（deb / AppImage） | `frontend/screen_auth.py` 经 `libpam.so.0` 调用 PAM `pam_authenticate(service="other")` | 当前桌面用户的系统登录/锁屏密码 |
+| Android 8.0+（APK） | `KeyguardManager.createConfirmDeviceCredentialIntent()` | 系统锁屏 PIN / 图案 / 密码 |
+
+- **动态同步**：不设常量、不落盘、不发送到服务端；系统锁屏/登录密码改变后，共享时要求的输入立即随之改变。明文口令仅在发起端内存短暂存在，验证后立即丢弃。
+- **低帧率截图**：桌面默认每 20 秒一帧（可配置）、720px 宽 PNG；Android 前台服务 `mediaProjection` 每 1.5 秒一帧 JPEG；截图经 `POST /screen/upload` 上传，服务端校验 active 会话与图片类型。
+- **独立存储与自动清理**：截图不混入聊天正文表，单独落 `screen_frames` / `screen_sessions` 并关联 `files`；`ScreenRetentionService` 每 6 小时删除超过 30 天的帧、无引用文件记录及磁盘文件。可用 `AGENTCHAT_SCREEN_RETENTION_DAYS` 调整天数（`<=0` 关闭清理）。
+- **Agent 周期查看**：开启共享时可指定接收 Agent；`ScreenAgentNudgeService` 按新帧下发 `screen_instruction`，Agent 收到后周期性读取最新截图（可用 `AGENTCHAT_SCREEN_NUDGE=0` 关闭，`AGENTCHAT_SCREEN_NUDGE_POLL_MS` 默认 5000 调整轮询）。
+- **依赖**：桌面端 deb 已 `Depends: libpam0g`，建议安装 `imagemagick`（X11 截图回退与缩放）和 `xdg-desktop-portal`（Wayland portal 截图）；系统无图形会话或 portal 授权被拒时会明确提示失败原因。
 
 ## 常用命令
 
@@ -301,7 +324,10 @@ curl -i http://192.168.122.1:8765/      # 返回 404 表示服务端可达
 | `MYSQL_USER` | `root` | 数据库用户（deb 自动建库后可用 `agentchat`） |
 | `MYSQL_PASSWORD` | 空 | 数据库密码（deb 自动建库默认 `agentchat`） |
 | `MYSQL_DB` | `agentchat` | 数据库名 |
-| `UPLOAD_DIR` | `$AGENTCHAT_HOME/uploads` | 文件上传目录 |
+| `UPLOAD_DIR` | `$AGENTCHAT_HOME/uploads` | 文件上传目录（含屏幕共享截图文件） |
+| `AGENTCHAT_SCREEN_RETENTION_DAYS` | `30` | 屏幕共享截图保留天数，后台每 6 小时清理；`<=0` 禁用清理 |
+| `AGENTCHAT_SCREEN_NUDGE` | `1` | 是否按新帧向指定 Agent 下发 `screen_instruction`（`0` 关闭） |
+| `AGENTCHAT_SCREEN_NUDGE_POLL_MS` | `5000` | Agent 截图指令轮询间隔（毫秒） |
 
 可将数据库环境变量写入 `$AGENTCHAT_HOME/env`（例如 `~/.config/agentchat/env`），入口脚本和各 Python 模块会读取该文件。
 
@@ -319,15 +345,18 @@ bash scripts/build_backend.sh /tmp/chat-server
 
 默认使用 JDK 21+ 编译并打包 shade jar，再用 `jlink` 生成随包裁剪 JRE；输出目录包含启动器 `chat-server`、jar 与 `runtime/`，可整体拷贝到同架构机器运行。仅支持构建机同架构（amd64/arm64），不可交叉构建。
 
-### 构建 deb / AppImage
+### 构建全部 deb / AppImage / zip 发行包
 
 ```bash
+# 一键重建 26.12+cn2 的全部客户端/服务端/一体化 deb、AppImage、tar.gz、整包 zip、源码 zip 与 SHA256SUMS
+bash scripts/build_release.sh
+
+# 或单独构建一体化 deb（支持 amd64 / arm64）
 bash scripts/build_deb.sh
-# 指定版本/架构/输出路径
-AGENTCHAT_DEB_VERSION=26.12+cn1 AGENTCHAT_DEB_ARCH=amd64 bash scripts/build_deb.sh
+AGENTCHAT_DEB_VERSION=26.12+cn2 AGENTCHAT_DEB_ARCH=amd64 bash scripts/build_deb.sh
 ```
 
-默认输出：`dist/agentchat_<版本>_<架构>.deb`。当前构建脚本支持 `amd64` 与 `arm64`；AppImage 使用项目自带的 `appimagetool-x86_64.AppImage` 构建并输出到 `dist/`。
+分离版单独构建：`dist/appimage-build/build_client_deb.sh`、`build_client_appimage.sh`、`build_server_deb.sh`、`build_server_appimage.sh`、`build_server_bundle.sh`、`build_distribution_zip.sh`；统一读取 `AGENTCHAT_RELEASE_VERSION`。AppImage 使用项目自带的 `appimagetool-x86_64.AppImage`，全部产物输出到 `dist/`。
 
 ### 运行测试
 

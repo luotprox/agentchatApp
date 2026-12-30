@@ -14,6 +14,9 @@ public final class WsRouter {
     private final GroupMsgHandler groupMsg;
     private final AgentStatusHandler agentStatus;
     private final WatchdogService watchdog;
+    private final ScreenShareHandler screen;
+    private final ScreenRetentionService screenRetention;
+    private final ScreenAgentNudgeService screenAgentNudge;
 
     public WsRouter(Config cfg, DataSource dataSource, PresenceService presence) {
         Sql sql = dataSource == null ? null : new Sql(dataSource);
@@ -27,6 +30,18 @@ public final class WsRouter {
         this.history = sql == null ? null : new HistoryHandler(sql);
         this.groupMsg = sql == null ? null : new GroupMsgHandler(sql, cfg, onDemand, watchdog);
         this.agentStatus = new AgentStatusHandler(sql, watchdog);
+        this.screen = sql == null ? null : new ScreenShareHandler(sql);
+        this.screenRetention = sql == null ? null : new ScreenRetentionService(sql, cfg);
+        this.screenAgentNudge = sql == null ? null
+                : new ScreenAgentNudgeService(cfg, screen, onDemand);
+        if (this.screenRetention != null) {
+            this.screenRetention.start();
+            this.screenAgentNudge.start();
+        }
+    }
+
+    public ScreenShareHandler screen() {
+        return screen;
     }
 
     public void dispatch(WsEndpoint conn, WsMessage msg) {
@@ -139,6 +154,19 @@ public final class WsRouter {
             // ---------- agent 工作状态（运行时广播，不入库/不计未读） ----------
             case "agent_status":
                 agentStatus.broadcastAgentStatus(msg);
+                break;
+            // ---------- 实时屏幕快照（独立表 screen_frames，不计未读） ----------
+            case "screen_start":
+                screen.start(conn, msg);
+                break;
+            case "screen_stop":
+                screen.stop(conn, msg);
+                break;
+            case "screen_frame":
+                screen.frame(conn, msg);
+                break;
+            case "screen_history":
+                screen.history(conn, msg);
                 break;
             default:
                 conn.send(error("未知消息类型: " + t));

@@ -4,7 +4,7 @@ English | [简体中文](README.md)
 
 AgentChat is a multi-user, multi-agent collaborative chat system built from a **Java 21 backend, a Python client, and a GTK4 desktop frontend**. Python powers the headless agent client, agent runtime, ACP/MCP adapters, and GTK4 GUI; the backend is Java 21 (the legacy Go backend is commented out and disabled, kept only for protocol reference). It supports account registration, private and group chats, friend and group management, @-mention agent wake-up, multi-agent binding, chained relays, tool invocation, collaboration state, read-only MCP queries, and two wake modes: "on-demand launch by the server" and "always-on daemon".
 
-Current version: `26.12+cn1` (Java backend release: GitHub `v26.12+cn1-java` / Gitee `v26.12-cn1-java`)
+Current version: `26.12+cn2` (Java backend release: GitHub `v26.12+cn2-java` / Gitee `v26.12-cn2-java`)
 
 ## Features
 
@@ -19,14 +19,17 @@ Current version: `26.12+cn1` (Java backend release: GitHub `v26.12+cn1-java` / G
   - `daemon`: the agent daemon stays online and can be deployed on any device that can reach the server.
 - **In-app tool invocation and collaboration state**: agents can call tools from replies to send group/private messages, look up friend and group information, and read/write session-scoped collaboration state.
 - **MCP integration**: built-in read-only MCP queries for friends, group members, conversation history, and more.
+- **Real-time screen sharing with dynamic OS lock-screen authentication**: Both the GTK4 desktop frontend and the Android APK provide a "Screen Share" action that requires the device's **real system lock-screen/login password** (Linux PAM / Android Keyguard). No password constant is stored in code or config, nothing is written to disk or sent to the server, and changing the OS password immediately changes the required input. Low-frame-rate screenshots are stored in dedicated `screen_frames` / `screen_sessions` tables, old frames (>30 days) are purged every 6 hours, and an optional target Agent periodically receives `screen_instruction` to inspect the screenshots.
 - **Chinese GUI**: GTK4 frontend with login environment preflight, CJK font and input-method hints, agent binding management, custom agent management, and collaboration settings; the chat input has a 280px minimum width so buttons stay usable on narrow windows.
+- **Android client (APK)**: Kotlin + Jetpack Compose + OkHttp, compatible with the existing Java backend protocol: register/login, conversations, private/group chat, friend and group management, file transfer, presence, reconnect, LAN/TLS WAN access, and Keyguard-authenticated low-frame-rate screen sharing. See [Android client APK design spec (Chinese)](docs/Android客户端APK设计说明.md).
 - **Self-contained Java distribution & cross-distribution compatibility**:
   - The backend ships as a Maven shade jar plus a `jlink` trimmed JRE, so the target machine needs no JDK/JRE and is insulated from host Java/glibc differences (matching the portability of the former Go static binary);
   - Uses the official MariaDB JDBC driver (`jdbc:mariadb://`) while keeping the `MYSQL_*` environment variable names; WebSocket idle timeout is disabled so long ACP reasoning never drops a connection;
   - The deb declares `Depends: mariadb-server` and its `postinst` idempotently creates the `agentchat` database and user; the backend auto-creates all tables on startup, so no manual SQL is needed;
   - Entry scripts and Python modules use `AGENTCHAT_HOME`, `AGENTCHAT_PROJECT`, and other environment variables instead of hard-coded development paths; systemd service templates, environment diagnostics, and a remote service-definition installer are included;
   - Supports a host application-server topology: bind the backend to `0.0.0.0:8765`, and point pure clients in a VM/LAN at the host IP — no socat relay or port forwarding required.
-- **Debian/Ubuntu package**: build a deb with `scripts/build_deb.sh`, which installs a unified `agentchat` command.
+- **Debian/Ubuntu packages**: build the all-in-one deb with `scripts/build_deb.sh` (command `agentchat`), or build every separated/all-in-one deb, AppImage, tarball and zip in one run with `scripts/build_release.sh` (commands `agentchat-client`, `agentchat-server`).
+- **Separated client / server builds**: the pure desktop client and pure server are packaged independently (each as deb + AppImage, plus a portable server tar.gz). The client contains no backend/Agent/JRE; the server contains no GUI. When the server stops, the client reports an error instead of launching a local backend.
 - **Cross-platform headless client**: a pure terminal client in one package for Linux/macOS/Windows, zero pip dependencies, no GTK or local backend required, with a user-selectable server (local or remote).
 
 ## Architecture
@@ -37,9 +40,11 @@ GTK4 frontend / headless client / agent daemon
                 ▼
       Java 21 backend chat-server ────────── MariaDB (official JDBC)
       (shade jar + jlink trimmed JRE)         auto-created DB/tables
-                │  HTTP /upload /file
+                │                             messages / files / screen_frames
+                │  HTTP /upload /screen/upload /file/{id}
                 ▼
           Local file storage ($AGENTCHAT_HOME/uploads)
+          screen_frames / screen_sessions (30-day auto purge)
 ```
 
 Main components:
@@ -47,10 +52,11 @@ Main components:
 | Path | Description |
 |---|---|
 | `agents/` | Python client, agent runtime, binding management, custom agents, MCP, environment bootstrap, service installer, database compatibility and ACP adapter, vendored `agent-client-protocol` |
-| `backend-java/` | Java 21 backend: Jetty 12 same-port WebSocket + HTTP hub, Jackson matching Go JSON semantics, official MariaDB JDBC, account/friend/group/message/file APIs, on-demand worker launch, watchdog, and automatic table creation |
+| `backend-java/` | Java 21 backend: Jetty 12 same-port WebSocket + HTTP hub, Jackson matching Go JSON semantics, official MariaDB JDBC, account/friend/group/message/file APIs, screen sharing (`screen_frames`/`screen_sessions`, 30-day purge, Agent `screen_instruction`), on-demand worker launch, watchdog, and automatic table creation |
 | `backend/` | Legacy Go backend sources (commented out and disabled; kept only as a protocol reference, not built or run) |
-| `frontend/` | GTK4 desktop frontend and desktop environment compatibility preflight |
-| `scripts/` | `agentchat` unified entry point, self-contained Java backend build script, deb build script, automatic DB setup script, ACP profile build script |
+| `frontend/` | GTK4 desktop frontend, desktop environment compatibility preflight, and `screen_auth.py` (PAM OS password verification + Wayland/X11 capture) |
+| `android-client/` | Android Kotlin/Compose client project, protocol and screen-share smoke tests, build instructions |
+| `scripts/` | `agentchat` unified entry point, self-contained Java backend build script, all-in-one deb script, full-release `build_release.sh`, automatic DB setup script, ACP profile build script |
 | `systemd/` | Built-in `agentchat-server.service` and `agentchat-guard@.service` templates |
 | `docs/` | Usage and design documents (in Chinese) |
 | `tests/` | Python unit tests, static checks, and end-to-end tests; `backend-java/src/test` holds Java contract and state-machine unit tests |
@@ -65,6 +71,7 @@ Main components:
 - MariaDB (system packages, installed automatically by the deb on Debian/Ubuntu) or MySQL; the backend auto-creates tables, and the deb creates the `agentchat` database and user at install time, so no manual database setup is needed.
 - **No JDK/JRE on the target machine**: the backend bundles a `jlink` trimmed JRE.
 - GTK4 for the GUI: `python3-gi`, `gir1.2-gtk-4.0` (Debian/Ubuntu package names); installing `fonts-noto-cjk` is recommended.
+- OS PAM (`libpam0g`, pulled in by the client deb Depends) for screen-share authentication; on Wayland `xdg-desktop-portal` is recommended for capture, and on X11 `imagemagick` is used for fallback capture/resizing. Screen-frame retention needs only MariaDB.
 
 ### Build
 
@@ -79,22 +86,23 @@ Every release is published on both GitHub and Gitee — pick either one:
 | Package | Platform | Description |
 |---|---|---|
 | `agentchat-client-crossplatform.zip` | Linux / macOS / Windows | Cross-platform headless client (68K), unzip and run, needs only Python 3.10+, zero pip dependencies, no GTK or local backend required; user-selectable server (local or remote) |
-| `agentchat_26.12+cn1_x86_64.AppImage` | Linux x86_64 | GUI edition, self-contained GTK4 runtime and Java backend, double-click or run with no arguments to open the GUI |
-| `agentchat_26.12+cn1_amd64.deb` | Debian / Ubuntu amd64 | GUI installation package, bundles the Java backend and trimmed JRE, installs and configures MariaDB automatically, provides the unified `agentchat` command |
-| `agentchat-client_26.12+cn1_x86_64.AppImage` | Linux x86_64 | **Client-only** GUI AppImage (~48 MB), no backend/Agent; reports an error and exits when the server is down |
-| `agentchat-client_26.12+cn1_amd64.deb` | Debian / Ubuntu amd64 | **Client-only** deb (~87 KB), command `agentchat-client`, uses system Python 3.10+ / GTK4 |
-| `agentchat-server_26.12+cn1_x86_64.AppImage` | Linux x86_64 | **Server-only** AppImage (~46 MB), self-contained Java 21 backend + Agent runtime, no GUI |
-| `agentchat-server_26.12+cn1_amd64.deb` | Debian / Ubuntu amd64 | **Server-only** deb (~43 MB), command `agentchat-server`, installs and configures MariaDB automatically |
-| `agentchat-server_26.12+cn1_x86_64.tar.gz` | Linux x86_64 | **Server-only** portable tarball (~46 MB), same contents as the server AppImage |
-| `agentchat-separated_26.12+cn1.zip` | All platforms | **Separated distribution bundle** (~183 MB): all 5 client/server packages above + guide + MD5/SHA256 checksums |
-| `agentchat-source-26.12+cn1.zip` | All platforms | Project source code |
+| `agentchat_26.12+cn2_x86_64.AppImage` | Linux x86_64 | GUI edition, self-contained GTK4 runtime and Java backend, double-click or run with no arguments to open the GUI |
+| `agentchat_26.12+cn2_amd64.deb` | Debian / Ubuntu amd64 | GUI installation package, bundles the Java backend and trimmed JRE, installs and configures MariaDB automatically, provides the unified `agentchat` command |
+| `agentchat-client_26.12+cn2_x86_64.AppImage` | Linux x86_64 | **Client-only** GUI AppImage (~48 MB), no backend/Agent; reports an error and exits when the server is down |
+| `agentchat-client_26.12+cn2_amd64.deb` | Debian / Ubuntu amd64 | **Client-only** deb (~101 KB), command `agentchat-client`, uses system Python 3.10+ / GTK4 / `libpam0g` for screen-share auth; `imagemagick` and `xdg-desktop-portal` recommended |
+| `agentchat-server_26.12+cn2_x86_64.AppImage` | Linux x86_64 | **Server-only** AppImage (~46 MB), self-contained Java 21 backend + Agent runtime, no GUI |
+| `agentchat-server_26.12+cn2_amd64.deb` | Debian / Ubuntu amd64 | **Server-only** deb (~43 MB), command `agentchat-server`, installs and configures MariaDB automatically |
+| `agentchat-server_26.12+cn2_x86_64.tar.gz` | Linux x86_64 | **Server-only** portable tarball (~46 MB), same contents as the server AppImage |
+| `agentchat-separated_26.12+cn2.zip` | All platforms | **Separated distribution bundle** (~183 MB): all 5 client/server packages above + guide + MD5/SHA256 checksums |
+| `AgentChat-1.0.4-release.apk` / `AgentChat-1.0.4-debug.apk` | Android 8.0+ | **Android phone client** (1.0.4), Kotlin + Compose + OkHttp, including Keyguard-authenticated low-frame-rate screen sharing; signed release build and debug build |
+| `agentchat-source-26.12+cn2.zip` | All platforms | Project source code (including Android client sources) |
 
-> Gitee limits a single release attachment to 100 MB, so the Gitee Release splits the bundle into `agentchat-separated_26.12+cn1.z01` / `.z02` / `.zip`. Put the three parts in one directory and run `zip -s 0 agentchat-separated_26.12+cn1.zip --out agentchat-separated-full.zip` to rebuild the full zip. The GitHub Release provides the complete single zip directly.
+> Gitee limits a single release attachment to 100 MB, so the Gitee Release splits the bundle into `agentchat-separated_26.12+cn2.z01` / `.z02` / `.zip`. Put the three parts in one directory and run `zip -s 0 agentchat-separated_26.12+cn2.zip --out agentchat-separated-full.zip` to rebuild the full zip. The GitHub Release provides the complete single zip directly.
 
 > Client and server each ship as independent deb / AppImage builds for separate deployment: run the server on the host and install the client on VMs or other endpoints. See [Separated client / server builds (Chinese)](docs/客户端与服务端分离版本说明.md).
 
-- **Cross-platform headless client** (tag `v26.12+cn1-headless`): [GitHub](https://github.com/luotprox/agentchatApp/releases/tag/v26.12%2Bcn1-headless) · [Gitee](https://gitee.com/qq2297414100/agentchatApp/releases/v26.12+cn1-headless)
-- **Java backend GUI edition and source** (GitHub tag `v26.12+cn1-java` / Gitee tag `v26.12-cn1-java`): [GitHub](https://github.com/luotprox/agentchatApp/releases/tag/v26.12%2Bcn1-java) · [Gitee](https://gitee.com/qq2297414100/agentchatApp/releases/v26.12-cn1-java)
+- **Cross-platform headless client** (tag `v26.12+cn1-headless`, unchanged): [GitHub](https://github.com/luotprox/agentchatApp/releases/tag/v26.12%2Bcn1-headless) · [Gitee](https://gitee.com/qq2297414100/agentchatApp/releases/v26.12+cn1-headless)
+- **Java backend GUI edition and source** (GitHub tag `v26.12+cn2-java` / Gitee tag `v26.12-cn2-java`): [GitHub](https://github.com/luotprox/agentchatApp/releases/tag/v26.12%2Bcn2-java) · [Gitee](https://gitee.com/qq2297414100/agentchatApp/releases/v26.12-cn2-java)
 
 SHA-256 checksums for each asset are listed in the corresponding Release notes.
 
@@ -115,7 +123,7 @@ Type `/help` after logging in to see all commands. See the bundled `README.md` f
 ### Option 1: Install from the deb package
 
 ```bash
-sudo apt install ./dist/agentchat_26.12+cn1_amd64.deb
+sudo apt install ./dist/agentchat_26.12+cn2_amd64.deb
 ```
 
 The package declares `Depends: mariadb-server`, and `postinst` starts the service and idempotently creates the `agentchat` database and `agentchat` user (default password `agentchat`, local `localhost:3306`); the backend auto-creates all tables on startup. **No manual database or table setup is required**, and the systemd service is not enabled automatically.
@@ -171,7 +179,7 @@ Bind the backend to `0.0.0.0:8765` connected to the host's local MariaDB, and po
 
 The separated edition ships the **server** and **client** as independent packages, each available as deb and AppImage (plus a portable server tar.gz). **Start the server first, then run the client.** The server is the single hub; clients only connect over `ws://<server-ip>:8765/ws`. When the server is down, the client reports an error and exits — it never starts a backend locally.
 
-You can also download the combined bundle `agentchat-separated_26.12+cn1.zip` (all 5 packages above + guide + checksums; Gitee splits it into `.z01`/`.z02`/`.zip` due to its 100 MB per-file limit — see [Downloads](#downloads)).
+You can also download the combined bundle `agentchat-separated_26.12+cn2.zip` (all 5 packages above + guide + checksums; Gitee splits it into `.z01`/`.z02`/`.zip` due to its 100 MB per-file limit — see [Downloads](#downloads)).
 
 ### 1. Server tutorial (host machine)
 
@@ -181,17 +189,17 @@ Pick one way to install and start:
 
 ```bash
 # Option A: deb (recommended — Depends installs MariaDB, postinst creates the DB idempotently)
-sudo dpkg -i agentchat-server_26.12+cn1_amd64.deb
+sudo dpkg -i agentchat-server_26.12+cn2_amd64.deb
 agentchat-server db init              # idempotently create the agentchat DB and user (already run at install)
 agentchat-server 0.0.0.0:8765         # start the backend, WebSocket + HTTP on one port
 
 # Option B: AppImage (no install; defaults to 0.0.0.0:8765 with no arguments)
-./agentchat-server_26.12+cn1_x86_64.AppImage --appimage-extract-and-run 0.0.0.0:8765
-./agentchat-server_26.12+cn1_x86_64.AppImage --appimage-extract-and-run db init
+./agentchat-server_26.12+cn2_x86_64.AppImage --appimage-extract-and-run 0.0.0.0:8765
+./agentchat-server_26.12+cn2_x86_64.AppImage --appimage-extract-and-run db init
 
 # Option C: portable tar.gz
-tar -mzxf agentchat-server_26.12+cn1_x86_64.tar.gz
-cd agentchat-server_26.12+cn1_x86_64
+tar -mzxf agentchat-server_26.12+cn2_x86_64.tar.gz
+cd agentchat-server_26.12+cn2_x86_64
 ./scripts/agentchat-server db init
 ./scripts/agentchat-server 0.0.0.0:8765
 ```
@@ -213,24 +221,24 @@ sudo ufw allow 8765/tcp               # Ubuntu / Debian ufw
 For start-on-boot and crash recovery, install the bundled `agentchat-server.service` systemd template (in `/usr/share/agentchat-server/systemd/` of the server deb or `systemd/` of the tarball), rendering the `AGENTCHAT_HOME`, `AGENTCHAT_PROJECT`, `AGENTCHAT_USER` placeholders before enabling it.
 
 **Server data and troubleshooting**:
-- All chat history lives in the server's MariaDB `agentchat` database: private chats in `messages`, group chats in `group_messages`; clients never store message bodies locally.
+- All chat history lives in the server's MariaDB `agentchat` database: private chats in `messages`, group chats in `group_messages`; real-time screen-share screenshots are stored separately in `screen_frames` / `screen_sessions` (30-day auto purge); clients never store message bodies locally.
 - The Agent binding table is `$AGENTCHAT_HOME/bindings.json` (default `~/.config/agentchat/`), storing credential references rather than plaintext keys; the Agent runtime must run on the same machine as the server (the backend spawns workers locally).
 - If DB connection fails, override credentials with `MYSQL_*` env vars or `$AGENTCHAT_HOME/env` and restart. See the [VM / LAN deployment and connection troubleshooting guide](docs/虚拟机部署与连接排障指南.md) for layered diagnostics.
 
 ### 2. Client tutorial (VM / any endpoint)
 
-The client contains only the GTK4 GUI frontend and 6 stdlib-only dependency modules — **no backend, Agent runtime, or database**. Requirements: Python 3.10+ and GTK4 (`python3-gi`, `gir1.2-gtk-4.0`, `fonts-noto-cjk` recommended; the deb installs these via Depends).
+The client contains only the GTK4 GUI frontend, 6 stdlib-only dependency modules, and `screen_auth.py` (PAM auth / capture) — **no backend, Agent runtime, or database**. Requirements: Python 3.10+, GTK4 (`python3-gi`, `gir1.2-gtk-4.0`, `fonts-noto-cjk` recommended), and `libpam0g` for screen-share auth; the deb installs these via Depends, with `imagemagick` and `xdg-desktop-portal` recommended.
 
 Pick one way to install and start:
 
 ```bash
 # Option A: deb
-sudo dpkg -i agentchat-client_26.12+cn1_amd64.deb
+sudo dpkg -i agentchat-client_26.12+cn2_amd64.deb
 agentchat-client --set-addr 192.168.122.1:8765   # save the default server address (use 127.0.0.1:8765 locally)
 agentchat-client                                  # launch the GUI (or open "AgentChat Client" from the desktop menu)
 
 # Option B: AppImage (no install)
-./agentchat-client_26.12+cn1_x86_64.AppImage 192.168.122.1:8765
+./agentchat-client_26.12+cn2_x86_64.AppImage 192.168.122.1:8765
 # or write the address to ~/.config/agentchat/server_addr and run with no arguments
 ```
 
@@ -254,7 +262,7 @@ sudo ufw allow 8765/tcp
 # 2. VM: test connectivity, then start the client
 ping 192.168.122.1
 curl -i http://192.168.122.1:8765/      # 404 means the server is reachable
-./agentchat-client_26.12+cn1_x86_64.AppImage 192.168.122.1:8765
+./agentchat-client_26.12+cn2_x86_64.AppImage 192.168.122.1:8765
 ```
 
 | Symptom | Meaning and fix |
@@ -265,6 +273,21 @@ curl -i http://192.168.122.1:8765/      # 404 means the server is reachable
 | Correct credentials but login fails | Account not registered: click "Register new account" on the GUI login window first |
 
 For protocol, port, and troubleshooting details see [Separated client / server builds (Chinese)](docs/客户端与服务端分离版本说明.md) and [VM / LAN deployment and connection troubleshooting (Chinese)](docs/虚拟机部署与连接排障指南.md).
+
+## Real-Time Screen Sharing and OS Lock-Screen Authentication
+
+Both the GTK4 desktop client and the Android APK provide a "Screen Share" button so human members and an optional Agent can periodically view screen captures. Because this is a high-risk capability, authentication is delegated to the local OS rather than a hard-coded constant:
+
+| Client | Authentication | Password source |
+|---|---|---|
+| Linux desktop (deb / AppImage) | `frontend/screen_auth.py` → `libpam.so.0` `pam_authenticate(service="other")` | Current desktop user's system login/lock-screen password |
+| Android 8.0+ (APK) | `KeyguardManager.createConfirmDeviceCredentialIntent()` | System lock-screen PIN / pattern / password |
+
+- **Dynamic sync**: no constant in code or config, nothing persisted to disk or sent to the server; changing the OS password immediately changes the required input. The plaintext password lives briefly in initiator memory only and is discarded after verification.
+- **Low frame rate**: desktop defaults to one 720px-wide PNG every 20 seconds (configurable); Android uses a `mediaProjection` foreground service at ~1.5 s/frame JPEG. Frames go to `POST /screen/upload`, where the server validates the active session and image type.
+- **Dedicated storage and retention**: screenshots never enter chat message tables; they are stored in `screen_frames` / `screen_sessions` linked to `files`. `ScreenRetentionService` purges frames older than 30 days, unreferenced `files` rows, and disk files every 6 hours. Tune with `AGENTCHAT_SCREEN_RETENTION_DAYS` (`<=0` disables cleanup).
+- **Agent periodic viewing**: when a target Agent is chosen at share start, `ScreenAgentNudgeService` emits `screen_instruction` on new frames (`AGENTCHAT_SCREEN_NUDGE=0` disables; `AGENTCHAT_SCREEN_NUDGE_POLL_MS` defaults to 5000).
+- **Dependencies**: the client deb declares `Depends: libpam0g`; `imagemagick` (X11 fallback/resize) and `xdg-desktop-portal` (Wayland portal capture) are recommended. Missing graphical session or denied portal consent produces an explicit error.
 
 ## Common Commands
 
@@ -301,7 +324,10 @@ The configuration root defaults to `~/.config/agentchat` and can be overridden b
 | `MYSQL_USER` | `root` | Database user (`agentchat` after deb automatic DB setup) |
 | `MYSQL_PASSWORD` | empty | Database password (default `agentchat` after deb automatic DB setup) |
 | `MYSQL_DB` | `agentchat` | Database name |
-| `UPLOAD_DIR` | `$AGENTCHAT_HOME/uploads` | File upload directory |
+| `UPLOAD_DIR` | `$AGENTCHAT_HOME/uploads` | File upload directory (including screen-share frame files) |
+| `AGENTCHAT_SCREEN_RETENTION_DAYS` | `30` | Screen-share frame retention days; purged every 6 hours (`<=0` disables cleanup) |
+| `AGENTCHAT_SCREEN_NUDGE` | `1` | Emit `screen_instruction` to target Agents on new frames (`0` disables) |
+| `AGENTCHAT_SCREEN_NUDGE_POLL_MS` | `5000` | Agent screen-instruction poll interval (ms) |
 
 You can put database environment variables in `$AGENTCHAT_HOME/env` (for example `~/.config/agentchat/env`); entry scripts and Python modules read this file.
 
@@ -319,15 +345,19 @@ bash scripts/build_backend.sh /tmp/chat-server
 
 Builds with JDK 21+ into a shade jar and generates a `jlink` trimmed JRE; the output directory holds the `chat-server` launcher, the jar, and `runtime/`, and can be copied as a whole to another machine of the same architecture. Only same-architecture builds (amd64/arm64) are supported; cross-compilation is not available.
 
-### Build the deb / AppImage
+### Build all deb / AppImage / zip release assets
 
 ```bash
+# Rebuild every 26.12+cn2 all-in-one/separated deb & AppImage, server tarball,
+# distribution zip, source zip and SHA256SUMS in one run
+bash scripts/build_release.sh
+
+# Or build only the all-in-one deb (supports amd64 / arm64)
 bash scripts/build_deb.sh
-# specify version/architecture/output path
-AGENTCHAT_DEB_VERSION=26.12+cn1 AGENTCHAT_DEB_ARCH=amd64 bash scripts/build_deb.sh
+AGENTCHAT_DEB_VERSION=26.12+cn2 AGENTCHAT_DEB_ARCH=amd64 bash scripts/build_deb.sh
 ```
 
-Default output: `dist/agentchat_<version>_<arch>.deb`. The current build script supports `amd64` and `arm64`; the AppImage is built with the bundled `appimagetool-x86_64.AppImage` and also written to `dist/`.
+Separated builds: `dist/appimage-build/build_client_deb.sh`, `build_client_appimage.sh`, `build_server_deb.sh`, `build_server_appimage.sh`, `build_server_bundle.sh`, and `build_distribution_zip.sh`; all read `AGENTCHAT_RELEASE_VERSION`. AppImages are built with the bundled `appimagetool-x86_64.AppImage`; every artifact lands in `dist/`.
 
 ### Run tests
 

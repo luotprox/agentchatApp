@@ -202,6 +202,16 @@ def on_message(ws, message):
         if pmsg_type != "agent_private_reply" and not data.get("file_id"):
             auto_wake_private_reply(from_id, content, t)
 
+    elif msg_type == "screen_instruction":
+        # 屏幕共享期间服务端按会话 interval_sec 下发的「查看最新截图」指令。
+        # 复用私聊唤醒闭环：让本账户绑定的 agent 读取画面内容并按需回应，
+        # 不额外增加协议或后端改动；回复仍走 agent_private_reply 防自环。
+        from_id = data.get("from", "")
+        content = data.get("content", "")
+        t = data.get("time", "")
+        print(f"\n[{t}] [实时截图指令] {from_id}: {content[:120]}", flush=True)
+        auto_wake_private_reply(from_id, content, t)
+
     elif msg_type == "history":
         msgs = data.get("messages", [])
         print(f"\n[{time.strftime('%H:%M:%S')}] 历史记录（共 {len(msgs)} 条）：")

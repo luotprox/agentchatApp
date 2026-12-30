@@ -4,7 +4,7 @@
 #
 # 产物：dist/agentchat_<版本>_<架构>.deb
 # 可用环境变量：
-#   AGENTCHAT_DEB_VERSION  版本号（默认 26.12+cn1）
+#   AGENTCHAT_DEB_VERSION  版本号（默认 26.12+cn2）
 #   AGENTCHAT_DEB_ARCH     目标架构（默认 dpkg --print-architecture，支持 amd64/arm64）
 #   AGENTCHAT_DEB_OUTPUT   输出路径（默认 dist/agentchat_<版本>_<架构>.deb）
 #
@@ -19,7 +19,7 @@ set -euo pipefail
 umask 022
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="${AGENTCHAT_DEB_VERSION:-26.12+cn1}"
+VERSION="${AGENTCHAT_RELEASE_VERSION:-${AGENTCHAT_DEB_VERSION:-26.12+cn2}}"
 ARCH="${AGENTCHAT_DEB_ARCH:-$(dpkg --print-architecture 2>/dev/null || echo amd64)}"
 OUT="${AGENTCHAT_DEB_OUTPUT:-$ROOT/dist/agentchat_${VERSION}_${ARCH}.deb}"
 STAGE="$ROOT/dist/deb"
@@ -77,6 +77,7 @@ done
 # frontend：只收运行文件，避免把 GTK3 历史备份打进去
 install -m 0644 "$ROOT/frontend/chat_gui.py" "$STAGE/usr/share/agentchat/frontend/chat_gui.py"
 install -m 0644 "$ROOT/frontend/gui_compat.py" "$STAGE/usr/share/agentchat/frontend/gui_compat.py"
+install -m 0644 "$ROOT/frontend/screen_auth.py" "$STAGE/usr/share/agentchat/frontend/screen_auth.py"
 
 # scripts：GUI/构建命令会按项目根寻找这两个脚本，另附自动建库授权脚本
 install -m 0644 "$ROOT/scripts/build_acp_profiles.py" "$STAGE/usr/share/agentchat/scripts/build_acp_profiles.py"
@@ -109,10 +110,17 @@ cat > "$STAGE/usr/share/doc/agentchat/README.md" <<'EOF'
 AgentChat 是一套面向多用户的多 Agent 协作聊天系统，由 Java 后端、Python
 客户端与 GTK4 图形前端组成。支持账户注册、私聊与群聊、@ 唤醒 Agent、
 多 Agent 绑定与链式接力（最多 12 跳），并提供工具调用、只读 MCP 查询、
-在线状态广播、按需拉起与守护常驻两种模式。后端连接 MariaDB/MySQL 并支持
-数据库诊断；Java 后端以 shade jar + jlink 裁剪 JRE 自包含分发，目标机免装
-JDK，也不受 Java/glibc 版本差异影响。内置 systemd 模板，也支持从 GitHub
-拉取服务定义安装用户级或系统级 systemd 服务。
+在线状态广播、按需拉起与守护常驻两种模式。
+
+实时屏幕共享：桌面 GTK4 / Android 客户端经系统锁屏口令动态鉴权（Linux PAM /
+Android Keyguard，口令不写死、随系统密码同步变化、不落盘不上传），以低帧率
+上传截图至独立表 `screen_frames` / `screen_sessions`；后台每 6 小时自动清理
+超过 30 天（`AGENTCHAT_SCREEN_RETENTION_DAYS` 可调）的旧帧，并可按新帧向指定
+Agent 下发 `screen_instruction` 周期查看截图。
+
+后端连接 MariaDB/MySQL 并支持数据库诊断；Java 后端以 shade jar + jlink 裁剪
+JRE 自包含分发，目标机免装 JDK，也不受 Java/glibc 版本差异影响。内置 systemd
+模板，也支持从 GitHub 拉取服务定义安装用户级或系统级 systemd 服务。
 
 ## 安装后快速开始
 
@@ -145,8 +153,9 @@ agentchat --GUI
 
 ## 运行依赖与说明
 
-- 本包依赖 `python3`、`python3-requests`、`python3-websocket`；
-  图形界面推荐安装 `python3-gi`、`gir1.2-gtk-4.0`、`fonts-noto-cjk`。
+- 本包依赖 `python3`、`python3-requests`、`python3-websocket`、`libpam0g`（屏幕共享鉴权）；
+  图形界面推荐安装 `python3-gi`、`gir1.2-gtk-4.0`、`fonts-noto-cjk`；
+  屏幕共享截图推荐 `imagemagick`（X11 回退/缩放）与 `xdg-desktop-portal`（Wayland）。
 - 后端已自带 jlink JRE，无需 `python3-venv` / `python3-pip`；
   如需用 pip 管理 Python 依赖，请按发行版另行安装。
 - 后端已随包携带 jlink 裁剪 JRE，**无需安装 JDK/JRE**；随包 JRE 为本机架构。
@@ -184,12 +193,13 @@ Priority: optional
 Architecture: ${ARCH}
 Maintainer: ltx <ltx@localhost>
 Installed-Size: ${INSTALLED_SIZE}
-Depends: python3 (>= 3.10), python3-requests, python3-websocket, mariadb-server
-Recommends: python3-gi, gir1.2-gtk-4.0, fonts-noto-cjk
+Depends: python3 (>= 3.10), python3-requests, python3-websocket, mariadb-server, libpam0g
+Recommends: python3-gi, gir1.2-gtk-4.0, fonts-noto-cjk, imagemagick, xdg-desktop-portal
 Description: AgentChat 多用户多 Agent 协作聊天系统（中文版）
  AgentChat 是一套面向多用户的多 Agent 协作聊天系统，由 Java 后端、
  Python 客户端与 GTK4 图形前端组成。支持私聊与群聊、@ 唤醒 Agent、
  多 Agent 绑定、链式接力、只读 MCP 查询与按需/守护两种唤醒模式。
+ 支持实时屏幕共享（系统锁屏口令动态鉴权、截图独立表存储与 30 天自动清理）。
  .
  本包提供：
   - /usr/bin/agentchat 统一命令与 Python 运行组件

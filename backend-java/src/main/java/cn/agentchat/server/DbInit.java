@@ -100,6 +100,37 @@ public final class DbInit {
                     " file_type VARCHAR(20) DEFAULT 'file'," +
                     " uploader VARCHAR(50) DEFAULT ''," +
                     " created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP" +
+                    " ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+            // 实时截图（屏幕共享）独立存储：不写 messages / group_messages，不计入未读。
+            "CREATE TABLE IF NOT EXISTS screen_frames (" +
+                    " frame_id INT AUTO_INCREMENT PRIMARY KEY," +
+                    " share_id VARCHAR(64) NOT NULL," +
+                    " owner_id VARCHAR(50) NOT NULL," +
+                    " target_id VARCHAR(50) NOT NULL DEFAULT ''," +
+                    " target_type VARCHAR(10) NOT NULL DEFAULT 'private'," +
+                    " file_id VARCHAR(64) NOT NULL," +
+                    " file_url VARCHAR(255) NOT NULL DEFAULT ''," +
+                    " file_name VARCHAR(255) NOT NULL DEFAULT ''," +
+                    " file_size BIGINT NOT NULL DEFAULT 0," +
+                    " width INT NOT NULL DEFAULT 0," +
+                    " height INT NOT NULL DEFAULT 0," +
+                    " created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP," +
+                    " KEY idx_sf_created (created_at)," +
+                    " KEY idx_sf_share (share_id)" +
+                    " ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+            // 屏幕共享会话状态：驱动 Agent 周期查看指令与过期会话回收。
+            "CREATE TABLE IF NOT EXISTS screen_sessions (" +
+                    " share_id VARCHAR(64) PRIMARY KEY," +
+                    " owner_id VARCHAR(50) NOT NULL," +
+                    " target_id VARCHAR(50) NOT NULL DEFAULT ''," +
+                    " target_type VARCHAR(10) NOT NULL DEFAULT 'private'," +
+                    " agent_id VARCHAR(50) NOT NULL DEFAULT ''," +
+                    " interval_sec INT NOT NULL DEFAULT 20," +
+                    " active TINYINT(1) NOT NULL DEFAULT 1," +
+                    " started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP," +
+                    " ended_at TIMESTAMP NULL DEFAULT NULL," +
+                    " last_frame_at TIMESTAMP NULL DEFAULT NULL," +
+                    " last_nudge_at TIMESTAMP NULL DEFAULT NULL" +
                     " ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
     };
 

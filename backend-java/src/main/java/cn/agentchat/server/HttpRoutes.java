@@ -34,10 +34,12 @@ public final class HttpRoutes extends Handler.Abstract {
 
     private final Config cfg;
     private final DataSource dataSource;
+    private final ScreenShareHandler screen;
 
-    public HttpRoutes(Config cfg, DataSource dataSource) {
+    public HttpRoutes(Config cfg, DataSource dataSource, ScreenShareHandler screen) {
         this.cfg = cfg;
         this.dataSource = dataSource;
+        this.screen = screen;
     }
 
     @Override
@@ -46,6 +48,9 @@ public final class HttpRoutes extends Handler.Abstract {
         String method = request.getMethod();
         if ("/upload".equals(path)) {
             return handleUpload(request, response, callback);
+        }
+        if ("/screen/upload".equals(path)) {
+            return handleScreenUpload(request, response, callback);
         }
         if (path.startsWith("/file/") && ("GET".equals(method) || "HEAD".equals(method))) {
             return fileDownload(request, path.substring("/file/".length()), response, callback);
@@ -143,6 +148,121 @@ public final class HttpRoutes extends Handler.Abstract {
                     // 忽略清理失败
                 }
             }
+        }
+    }
+
+    // ---------- POST /screen/upload?from=<owner>&share_id=<sid> ----------
+    // 屏幕快照专用上传：校验共享会话归属，落 files + screen_frames，广播 screen_frame。
+    // 与普通 /upload 分离，保证截图不写 messages/group_messages、不计未读。
+
+    private boolean handleScreenUpload(Request request, Response response, Callback callback) {
+        response.getHeaders().put(HttpHeader.CONTENT_TYPE, "application/json; charset=utf-8");
+        if (dataSource == null || screen == null) {
+            return json(response, callback, uploadError(DbInit.DB_UNAVAILABLE_MSG));
+        }
+        if (!"POST".equals(request.getMethod())) {
+            return json(response, callback, uploadError("仅支持 POST"));
+        }
+        String uploader = queryParam(request.getHttpURI().getQuery(), "from");
+        String shareId = queryParam(request.getHttpURI().getQuery(), "share_id");
+        ScreenShareHandler.Session session = screen.activeSession(shareId);
+        if (session == null) {
+            return json(response, callback, uploadError("屏幕共享会话不存在或已结束"));
+        }
+        if (!session.ownerId.equals(uploader)) {
+            return json(response, callback, uploadError("仅共享发起者可上传截图"));
+        }
+        String widthStr = queryParam(request.getHttpURI().getQuery(), "width");
+        String heightStr = queryParam(request.getHttpURI().getQuery(), "height");
+        int width = parseIntClamped(widthStr, 0, 0, 4096);
+        int height = parseIntClamped(heightStr, 0, 0, 4096);
+
+        String boundary = MultipartFile.boundaryOf(request.getHeaders().get(HttpHeader.CONTENT_TYPE));
+        MultipartFile part = null;
+        Path storedPath = null;
+        try {
+            try (InputStream body = Content.Source.asInputStream(request)) {
+                part = MultipartFile.parse(body, boundary, Paths.get(cfg.uploadDir));
+            }
+        } catch (Exception e) {
+            return json(response, callback, uploadError("解析上传失败: " + e.getMessage()));
+        }
+        if (part == null) {
+            return json(response, callback, uploadError("缺少 file 字段: http: no such file"));
+        }
+        try {
+            String mimeType = part.partContentType;
+            if (mimeType == null || mimeType.isEmpty()
+                    || "application/octet-stream".equalsIgnoreCase(mimeType)) {
+                if (part.head512.length > 0) mimeType = GoMime.detectContentType(part.head512);
+            }
+            String fileType = GoMime.classifyFileType(mimeType, part.filename);
+            if (!"image".equals(fileType)) {
+                return json(response, callback, uploadError("屏幕帧必须是图片，实际类型: " + fileType));
+            }
+            String fileID = genFileID();
+            String originalName = part.filename;
+            String storedName = fileID + GoMime.extension(originalName);
+            storedPath = Paths.get(cfg.uploadDir, storedName);
+            Files.copy(part.path, storedPath, StandardCopyOption.REPLACE_EXISTING);
+
+            try (Connection c = dataSource.getConnection();
+                 PreparedStatement ps = c.prepareStatement(
+                         "INSERT INTO files (file_id, original_name, stored_name, file_size, mime_type, file_type, uploader) "
+                                 + "VALUES (?, ?, ?, ?, ?, ?, ?)")) {
+                ps.setString(1, fileID);
+                ps.setString(2, originalName);
+                ps.setString(3, storedName);
+                ps.setLong(4, part.size);
+                ps.setString(5, mimeType == null ? "" : mimeType);
+                ps.setString(6, "image");
+                ps.setString(7, uploader);
+                ps.executeUpdate();
+            }
+
+            ScreenShareHandler.Frame frame = new ScreenShareHandler.Frame();
+            frame.shareId = shareId;
+            frame.ownerId = session.ownerId;
+            frame.targetId = session.targetId;
+            frame.targetType = session.targetType;
+            frame.fileId = fileID;
+            frame.fileUrl = "/file/" + fileID;
+            frame.fileName = originalName;
+            frame.fileSize = part.size;
+            frame.fileType = "image";
+            frame.width = width;
+            frame.height = height;
+            screen.registerFrame(frame);
+
+            Map<String, Object> ok = new TreeMap<>();
+            ok.put("success", true);
+            ok.put("file_id", fileID);
+            ok.put("file_name", originalName);
+            ok.put("file_size", part.size);
+            ok.put("file_type", "image");
+            ok.put("file_url", "/file/" + fileID);
+            ok.put("mime_type", mimeType == null ? "" : mimeType);
+            ok.put("share_id", shareId);
+            ok.put("frame_id", frame.frameId);
+            return json(response, callback, Json.write(ok) + "\n");
+        } catch (Exception e) {
+            if (storedPath != null) {
+                try { Files.deleteIfExists(storedPath); } catch (Exception ignored) { }
+            }
+            return json(response, callback, uploadError("记录屏幕帧失败: " + e.getMessage()));
+        } finally {
+            if (part != null) {
+                try { Files.deleteIfExists(part.path); } catch (Exception ignored) { }
+            }
+        }
+    }
+
+    private static int parseIntClamped(String s, int min, int def, int max) {
+        if (s == null || s.isEmpty()) return def;
+        try {
+            return Math.min(max, Math.max(min, Integer.parseInt(s)));
+        } catch (Exception e) {
+            return def;
         }
     }
 

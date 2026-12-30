@@ -105,4 +105,17 @@ public final class Sql {
             // Go 版同样忽略返回值与错误
         }
     }
+
+    /** 忽略错误但返回受影响行数（清理器使用）。 */
+    public int execQuietCount(String sql, Object... args) {
+        try {
+            return exec(sql, args);
+        } catch (SQLException ignored) {
+            return 0;
+        }
+    }
+
+    public javax.sql.DataSource dataSource() {
+        return ds;
+    }
 }
