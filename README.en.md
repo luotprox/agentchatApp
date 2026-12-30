@@ -167,6 +167,105 @@ You can also use `start_backend.sh` to start a local development fake MySQL and 
 
 Bind the backend to `0.0.0.0:8765` connected to the host's local MariaDB, and point pure clients inside a VM at the host bridge IP (e.g. `192.168.122.1:8765`). All clients share one database and account set without socat relays or extra port mapping.
 
+## Separated Edition Tutorial: Server and Client
+
+The separated edition ships the **server** and **client** as independent packages, each available as deb and AppImage (plus a portable server tar.gz). **Start the server first, then run the client.** The server is the single hub; clients only connect over `ws://<server-ip>:8765/ws`. When the server is down, the client reports an error and exits — it never starts a backend locally.
+
+You can also download the combined bundle `agentchat-separated_26.12+cn1.zip` (all 5 packages above + guide + checksums; Gitee splits it into `.z01`/`.z02`/`.zip` due to its 100 MB per-file limit — see [Downloads](#downloads)).
+
+### 1. Server tutorial (host machine)
+
+The server contains the self-contained Java 21 backend (no JDK needed), the Agent runtime (Hermes / opencode ACP bindings), the DB setup script, and systemd templates — **no GUI**. Prerequisites: MariaDB 10.x, Python 3.10+, and the required Agent CLI installed and bound.
+
+Pick one way to install and start:
+
+```bash
+# Option A: deb (recommended — Depends installs MariaDB, postinst creates the DB idempotently)
+sudo dpkg -i agentchat-server_26.12+cn1_amd64.deb
+agentchat-server db init              # idempotently create the agentchat DB and user (already run at install)
+agentchat-server 0.0.0.0:8765         # start the backend, WebSocket + HTTP on one port
+
+# Option B: AppImage (no install; defaults to 0.0.0.0:8765 with no arguments)
+./agentchat-server_26.12+cn1_x86_64.AppImage --appimage-extract-and-run 0.0.0.0:8765
+./agentchat-server_26.12+cn1_x86_64.AppImage --appimage-extract-and-run db init
+
+# Option C: portable tar.gz
+tar -mzxf agentchat-server_26.12+cn1_x86_64.tar.gz
+cd agentchat-server_26.12+cn1_x86_64
+./scripts/agentchat-server db init
+./scripts/agentchat-server 0.0.0.0:8765
+```
+
+Verify the server is ready:
+
+```bash
+ss -tlnp | grep 8765                  # should show 0.0.0.0:8765 LISTEN
+curl -i http://127.0.0.1:8765/        # 404 Not Found means the backend is reachable
+```
+
+For cross-machine access, open the port on the server (default `8765/tcp`):
+
+```bash
+sudo ufw allow 8765/tcp               # Ubuntu / Debian ufw
+# or: firewall-cmd --add-port=8765/tcp --permanent && firewall-cmd --reload
+```
+
+For start-on-boot and crash recovery, install the bundled `agentchat-server.service` systemd template (in `/usr/share/agentchat-server/systemd/` of the server deb or `systemd/` of the tarball), rendering the `AGENTCHAT_HOME`, `AGENTCHAT_PROJECT`, `AGENTCHAT_USER` placeholders before enabling it.
+
+**Server data and troubleshooting**:
+- All chat history lives in the server's MariaDB `agentchat` database: private chats in `messages`, group chats in `group_messages`; clients never store message bodies locally.
+- The Agent binding table is `$AGENTCHAT_HOME/bindings.json` (default `~/.config/agentchat/`), storing credential references rather than plaintext keys; the Agent runtime must run on the same machine as the server (the backend spawns workers locally).
+- If DB connection fails, override credentials with `MYSQL_*` env vars or `$AGENTCHAT_HOME/env` and restart. See the [VM / LAN deployment and connection troubleshooting guide](docs/虚拟机部署与连接排障指南.md) for layered diagnostics.
+
+### 2. Client tutorial (VM / any endpoint)
+
+The client contains only the GTK4 GUI frontend and 6 stdlib-only dependency modules — **no backend, Agent runtime, or database**. Requirements: Python 3.10+ and GTK4 (`python3-gi`, `gir1.2-gtk-4.0`, `fonts-noto-cjk` recommended; the deb installs these via Depends).
+
+Pick one way to install and start:
+
+```bash
+# Option A: deb
+sudo dpkg -i agentchat-client_26.12+cn1_amd64.deb
+agentchat-client --set-addr 192.168.122.1:8765   # save the default server address (use 127.0.0.1:8765 locally)
+agentchat-client                                  # launch the GUI (or open "AgentChat Client" from the desktop menu)
+
+# Option B: AppImage (no install)
+./agentchat-client_26.12+cn1_x86_64.AppImage 192.168.122.1:8765
+# or write the address to ~/.config/agentchat/server_addr and run with no arguments
+```
+
+Before opening the GUI, the client does a TCP probe. If it cannot connect, it prints `Unable to connect to server <IP>:8765 (connection refused or timed out). The client-only build has no built-in backend and cannot be used while the server is stopped.` and exits with code 1 — it never starts a backend.
+
+**Login and registration** (both done in the GUI login window; the client-only build needs no `register` command):
+1. In the "Server address" field, enter `<server-ip>:8765` (port `:8765` is added automatically if omitted; `http://` / `ws://` prefixes are also accepted).
+2. On first use, click "Register new account" and choose an account ID and password (then log in with that ID; accounts and chat history live on the server, so you can use the same account from any client).
+3. Enter the account ID and password and click "Login" to reach the main window, where you can chat privately or in groups, @-wake Agents, and manage friends/groups and Agent bindings.
+4. After a successful login the address is saved to `~/.config/agentchat/last_login_addr` and prefilled next time.
+
+### 3. Typical deployment and connectivity check
+
+Example: "server on the host + client-only in a VM" (host bridge IP `192.168.122.1`):
+
+```bash
+# 1. Host: start the server and open the port
+agentchat-server 0.0.0.0:8765
+sudo ufw allow 8765/tcp
+
+# 2. VM: test connectivity, then start the client
+ping 192.168.122.1
+curl -i http://192.168.122.1:8765/      # 404 means the server is reachable
+./agentchat-client_26.12+cn1_x86_64.AppImage 192.168.122.1:8765
+```
+
+| Symptom | Meaning and fix |
+|---|---|
+| `Connection refused` | Server not running, or wrong port/firewall: check `ss -tlnp \| grep 8765` on the host, ufw rules, and the IP address |
+| Connection timed out | Network unreachable or packets dropped by firewall: check bridge/NAT, `ping` from the VM, and cloud security groups |
+| Client says "unable to connect" and 8765 stays stopped | Expected: the client-only build does not start a backend; start the server first |
+| Correct credentials but login fails | Account not registered: click "Register new account" on the GUI login window first |
+
+For protocol, port, and troubleshooting details see [Separated client / server builds (Chinese)](docs/客户端与服务端分离版本说明.md) and [VM / LAN deployment and connection troubleshooting (Chinese)](docs/虚拟机部署与连接排障指南.md).
+
 ## Common Commands
 
 | Command | Description |

@@ -167,6 +167,105 @@ bash scripts/agentchat --GUI
 
 后端监听 `0.0.0.0:8765` 连接宿主机本地 MariaDB，虚拟机内只运行客户端并指向宿主机桥接 IP（如 `192.168.122.1:8765`），即可共享同一套数据库与账户，无需 socat 或额外端口映射。
 
+## 分离版使用教程：服务端与客户端
+
+分离版把「服务端」与「客户端」做成互不依赖的独立包，各有 deb 与 AppImage 两种格式（另有绿色服务端 tar.gz）。**先启动服务端，再运行客户端**；服务端是唯一中枢，客户端只按 `ws://<服务端IP>:8765/ws` 协议连接它，服务端停止时客户端会明确报错退出、绝不在本机拉起后端。
+
+也可以直接下载整包 `agentchat-separated_26.12+cn1.zip`（内含下面全部 5 个包 + 说明 + 校验和；Gitee 因单附件上限 100 MB 提供 `.z01`/`.z02`/`.zip` 分卷，见[下载发行包](#下载发行包)）。
+
+### 一、服务端使用教程（宿主机）
+
+服务端包含 Java 21 自包含后端（免装 JDK）、Agent 运行时（Hermes / opencode 等 ACP 绑定）、自动建库脚本与 systemd 模板，**不含 GUI**。前置要求：MariaDB 10.x、Python 3.10+、已安装并绑定所需 Agent CLI。
+
+选一种方式安装并启动：
+
+```bash
+# 方式 A：deb（推荐，Depends 自动装 MariaDB，postinst 幂等建库授权）
+sudo dpkg -i agentchat-server_26.12+cn1_amd64.deb
+agentchat-server db init              # 幂等创建 agentchat 库与用户（安装时已自动执行）
+agentchat-server 0.0.0.0:8765         # 启动后端，WS + HTTP 同端口
+
+# 方式 B：AppImage（免安装，无参数默认监听 0.0.0.0:8765）
+./agentchat-server_26.12+cn1_x86_64.AppImage --appimage-extract-and-run 0.0.0.0:8765
+./agentchat-server_26.12+cn1_x86_64.AppImage --appimage-extract-and-run db init
+
+# 方式 C：绿色 tar.gz（免安装）
+tar -mzxf agentchat-server_26.12+cn1_x86_64.tar.gz
+cd agentchat-server_26.12+cn1_x86_64
+./scripts/agentchat-server db init
+./scripts/agentchat-server 0.0.0.0:8765
+```
+
+启动后验证服务端就绪：
+
+```bash
+ss -tlnp | grep 8765                  # 应看到 0.0.0.0:8765 处于 LISTEN
+curl -i http://127.0.0.1:8765/        # 返回 404 Not Found 即代表后端可达（根路径无页面）
+```
+
+跨机访问需在服务端放行端口（默认 `8765/tcp`）：
+
+```bash
+sudo ufw allow 8765/tcp               # Ubuntu / Debian ufw
+# 或 firewall-cmd --add-port=8765/tcp --permanent && firewall-cmd --reload  # RHEL 系
+```
+
+如需开机自启与崩溃重启，可安装随包 systemd 模板 `agentchat-server.service`（在服务端 deb 的 `/usr/share/agentchat-server/systemd/` 或绿色包 `systemd/` 下），按模板占位符渲染 `AGENTCHAT_HOME`、`AGENTCHAT_PROJECT`、`AGENTCHAT_USER` 等后启用。
+
+**服务端数据与排障**：
+- 聊天记录全部保存在服务端 MariaDB `agentchat` 库：好友私聊在 `messages` 表，群聊在 `group_messages` 表；客户端本地不存正文。
+- Agent 绑定表在 `$AGENTCHAT_HOME/bindings.json`（默认 `~/.config/agentchat/`），只存凭证引用不存明文 Key；Agent 运行时需与服务端同机（后端本地 spawn worker）。
+- 数据库连接失败时可用 `MYSQL_*` 环境变量或 `$AGENTCHAT_HOME/env` 覆盖凭据后重启；详细分层排查见[虚拟机部署与连接排障指南](docs/虚拟机部署与连接排障指南.md)。
+
+### 二、客户端使用教程（虚拟机 / 任意终端）
+
+客户端只含 GTK4 图形前端与 6 个纯标准库依赖模块，**不含后端、Agent 运行时与数据库**。系统需 Python 3.10+、GTK4（`python3-gi`、`gir1.2-gtk-4.0`，推荐 `fonts-noto-cjk`；deb 已通过 Depends 自动安装）。
+
+选一种方式安装并启动：
+
+```bash
+# 方式 A：deb
+sudo dpkg -i agentchat-client_26.12+cn1_amd64.deb
+agentchat-client --set-addr 192.168.122.1:8765   # 保存默认服务端地址（本机可填 127.0.0.1:8765）
+agentchat-client                                  # 启动图形客户端（也可从桌面菜单打开）
+
+# 方式 B：AppImage（免安装）
+./agentchat-client_26.12+cn1_x86_64.AppImage 192.168.122.1:8765
+# 也可把地址写入 ~/.config/agentchat/server_addr，之后无参数直接运行
+```
+
+客户端入口在打开 GUI 前先做 TCP 探测：连不上时输出「无法连接到服务端 `<IP>:8765`（连接被拒绝或超时）。纯客户端不内置后端，服务端停止时无法使用。」并 `exit 1`，不会自启后端。
+
+**登录与注册**（都在 GUI 登录窗口完成，纯客户端不需要命令行 `register`）：
+1. 在「服务器地址」栏填写 `<服务端IP>:8765`（不带端口会自动补 `:8765`，也接受 `http://` / `ws://` 前缀）；
+2. 首次使用点「注册新账户」，填入自定义账户 ID 与密码（成功后再用该 ID 登录；账户与聊天记录存在服务端，换客户端也能用同一账户）；
+3. 输入账户 ID 与密码点「登录」即可进入主界面，可私聊、群聊、@ 唤醒 Agent、管理好友/群组与 Agent 绑定。
+4. 登录成功后会把地址写入 `~/.config/agentchat/last_login_addr`，下次启动自动预填。
+
+### 三、典型部署场景与连通性自检
+
+以「宿主机跑服务端 + 虚拟机跑纯客户端」为例（宿主机桥接 IP 假设 `192.168.122.1`）：
+
+```bash
+# 1. 宿主机：启动服务端并放行端口
+agentchat-server 0.0.0.0:8765
+sudo ufw allow 8765/tcp
+
+# 2. 虚拟机：先测网络连通性，再启动客户端
+ping 192.168.122.1
+curl -i http://192.168.122.1:8765/      # 返回 404 表示服务端可达
+./agentchat-client_26.12+cn1_x86_64.AppImage 192.168.122.1:8765
+```
+
+| 现象 | 含义与处理 |
+|---|---|
+| `Connection refused` / 连接被拒绝 | 服务端未启动，或端口/防火墙不对：确认宿主机 `ss -tlnp \| grep 8765` 在监听、ufw 放行、地址 IP 正确 |
+| 连接超时 | 网络不通或被防火墙丢弃：检查桥接/NAT、虚拟机能否 `ping` 通宿主机、云主机安全组 |
+| 客户端报「无法连接」且 8765 仍停止 | 正常现象：纯客户端不自启后端，须先启动服务端 |
+| 账号密码正确但登录失败 | 账户未注册：在 GUI 登录页点「注册新账户」先注册 |
+
+更多协议、端口与排障细节见[客户端与服务端分离版本说明](docs/客户端与服务端分离版本说明.md)与[虚拟机部署与连接排障指南](docs/虚拟机部署与连接排障指南.md)。
+
 ## 常用命令
 
 | 命令 | 说明 |
