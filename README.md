@@ -81,7 +81,14 @@ GTK4 前端 / 无GUI客户端 / Agent 守护
 | `agentchat-client-crossplatform.zip` | Linux / macOS / Windows | 跨平台无 GUI 客户端（68K），解压即用，只需 Python 3.10+，零 pip 依赖、无需 GTK、无需在本机启动后端；服务器自选（本机或远端） |
 | `agentchat_26.12+cn1_x86_64.AppImage` | Linux x86_64 | 图形版，自包含 GTK4 运行时与 Java 后端，双击或无参数直接打开 GUI |
 | `agentchat_26.12+cn1_amd64.deb` | Debian / Ubuntu amd64 | 图形版安装包，自带 Java 后端与裁剪 JRE，自动安装并配置 MariaDB，提供统一命令 `agentchat` |
+| `agentchat-client_26.12+cn1_x86_64.AppImage` | Linux x86_64 | **纯客户端**图形版（~48 MB），不含后端/Agent；服务端停止时明确报错退出 |
+| `agentchat-client_26.12+cn1_amd64.deb` | Debian / Ubuntu amd64 | **纯客户端**安装包（~87 KB），命令 `agentchat-client`，依赖系统 Python 3.10+ / GTK4 |
+| `agentchat-server_26.12+cn1_x86_64.AppImage` | Linux x86_64 | **纯服务端**（~46 MB），Java 21 自包含后端 + Agent 运行时，无 GUI |
+| `agentchat-server_26.12+cn1_amd64.deb` | Debian / Ubuntu amd64 | **纯服务端**安装包（~43 MB），命令 `agentchat-server`，自动安装并配置 MariaDB |
+| `agentchat-server_26.12+cn1_x86_64.tar.gz` | Linux x86_64 | **纯服务端**绿色包（~46 MB），内容与服务端 AppImage 一致 |
 | `agentchat-source-26.12+cn1.zip` | 全平台 | 项目源码 |
+
+> 客户端与服务端各有独立的 deb / AppImage，可分开部署：服务端跑在宿主机，客户端装在虚拟机或任意终端。详见 [客户端与服务端分离版本说明](docs/客户端与服务端分离版本说明.md)。
 
 - **跨平台无 GUI 客户端**（tag `v26.12+cn1-headless`）：[GitHub](https://github.com/luotprox/agentchatApp/releases/tag/v26.12%2Bcn1-headless) · [Gitee](https://gitee.com/qq2297414100/agentchatApp/releases/v26.12+cn1-headless)
 - **Java 后端 GUI 版与源码**（GitHub tag `v26.12+cn1-java` / Gitee tag `v26.12-cn1-java`）：[GitHub](https://github.com/luotprox/agentchatApp/releases/tag/v26.12%2Bcn1-java) · [Gitee](https://gitee.com/qq2297414100/agentchatApp/releases/v26.12-cn1-java)

@@ -81,7 +81,14 @@ Every release is published on both GitHub and Gitee — pick either one:
 | `agentchat-client-crossplatform.zip` | Linux / macOS / Windows | Cross-platform headless client (68K), unzip and run, needs only Python 3.10+, zero pip dependencies, no GTK or local backend required; user-selectable server (local or remote) |
 | `agentchat_26.12+cn1_x86_64.AppImage` | Linux x86_64 | GUI edition, self-contained GTK4 runtime and Java backend, double-click or run with no arguments to open the GUI |
 | `agentchat_26.12+cn1_amd64.deb` | Debian / Ubuntu amd64 | GUI installation package, bundles the Java backend and trimmed JRE, installs and configures MariaDB automatically, provides the unified `agentchat` command |
+| `agentchat-client_26.12+cn1_x86_64.AppImage` | Linux x86_64 | **Client-only** GUI AppImage (~48 MB), no backend/Agent; reports an error and exits when the server is down |
+| `agentchat-client_26.12+cn1_amd64.deb` | Debian / Ubuntu amd64 | **Client-only** deb (~87 KB), command `agentchat-client`, uses system Python 3.10+ / GTK4 |
+| `agentchat-server_26.12+cn1_x86_64.AppImage` | Linux x86_64 | **Server-only** AppImage (~46 MB), self-contained Java 21 backend + Agent runtime, no GUI |
+| `agentchat-server_26.12+cn1_amd64.deb` | Debian / Ubuntu amd64 | **Server-only** deb (~43 MB), command `agentchat-server`, installs and configures MariaDB automatically |
+| `agentchat-server_26.12+cn1_x86_64.tar.gz` | Linux x86_64 | **Server-only** portable tarball (~46 MB), same contents as the server AppImage |
 | `agentchat-source-26.12+cn1.zip` | All platforms | Project source code |
+
+> Client and server each ship as independent deb / AppImage builds for separate deployment: run the server on the host and install the client on VMs or other endpoints. See [Separated client / server builds (Chinese)](docs/客户端与服务端分离版本说明.md).
 
 - **Cross-platform headless client** (tag `v26.12+cn1-headless`): [GitHub](https://github.com/luotprox/agentchatApp/releases/tag/v26.12%2Bcn1-headless) · [Gitee](https://gitee.com/qq2297414100/agentchatApp/releases/v26.12+cn1-headless)
 - **Java backend GUI edition and source** (GitHub tag `v26.12+cn1-java` / Gitee tag `v26.12-cn1-java`): [GitHub](https://github.com/luotprox/agentchatApp/releases/tag/v26.12%2Bcn1-java) · [Gitee](https://gitee.com/qq2297414100/agentchatApp/releases/v26.12-cn1-java)
