@@ -93,6 +93,7 @@ class Envelope(val raw: JSONObject) {
     val intervalSec: Int get() = raw.optInt("interval_sec", 0)
     val agentId: String get() = raw.str("agent_id")
     val targetType: String get() = raw.str("target_type")
+    val source: String get() = raw.str("source")
 
     companion object {
         fun parse(text: String): Envelope? = try {

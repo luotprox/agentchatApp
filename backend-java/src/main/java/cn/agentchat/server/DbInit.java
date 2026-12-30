@@ -105,6 +105,7 @@ public final class DbInit {
             "CREATE TABLE IF NOT EXISTS screen_frames (" +
                     " frame_id INT AUTO_INCREMENT PRIMARY KEY," +
                     " share_id VARCHAR(64) NOT NULL," +
+                    " source VARCHAR(16) NOT NULL DEFAULT 'server'," +
                     " owner_id VARCHAR(50) NOT NULL," +
                     " target_id VARCHAR(50) NOT NULL DEFAULT ''," +
                     " target_type VARCHAR(10) NOT NULL DEFAULT 'private'," +
@@ -121,6 +122,7 @@ public final class DbInit {
             // 屏幕共享会话状态：驱动 Agent 周期查看指令与过期会话回收。
             "CREATE TABLE IF NOT EXISTS screen_sessions (" +
                     " share_id VARCHAR(64) PRIMARY KEY," +
+                    " source VARCHAR(16) NOT NULL DEFAULT 'server'," +
                     " owner_id VARCHAR(50) NOT NULL," +
                     " target_id VARCHAR(50) NOT NULL DEFAULT ''," +
                     " target_type VARCHAR(10) NOT NULL DEFAULT 'private'," +
@@ -143,6 +145,8 @@ public final class DbInit {
             {"group_messages", "file_name", "VARCHAR(255) DEFAULT ''"},
             {"group_messages", "file_size", "BIGINT DEFAULT 0"},
             {"group_messages", "file_type", "VARCHAR(20) DEFAULT ''"},
+            {"screen_sessions", "source", "VARCHAR(16) NOT NULL DEFAULT 'server'"},
+            {"screen_frames", "source", "VARCHAR(16) NOT NULL DEFAULT 'server'"},
     };
 
     private DataSource dataSource;

@@ -20,13 +20,14 @@ import websocket
 
 BASE = sys.argv[1].replace("ws://", "http://").replace("/ws", "").rstrip("/") if len(sys.argv) > 1 else "http://127.0.0.1:8765"
 WS = BASE.replace("http://", "ws://") + "/ws"
+DB = os.environ.get("AGENTCHAT_TEST_DB", "agentchat")
 TAG = uuid.uuid4().hex[:6]
 A, B, AG = f"scra_{TAG}", f"scrb_{TAG}", f"scrag_{TAG}"
 
 
 def sql(query):
     return subprocess.check_output(
-        ["mysql", "-u", "agentchat", "-pagentchat", "-N", "-B", "-e", query],
+        ["mysql", "-u", "agentchat", "-pagentchat", "-N", "-B", "-e", query.replace("agentchat.", DB + ".")],
         stderr=subprocess.DEVNULL,
     ).decode().strip()
 
@@ -38,7 +39,7 @@ class Client:
     def send(self, **kw):
         self.ws.send(json.dumps(kw, ensure_ascii=False))
 
-    def wait(self, typ, timeout=6.0):
+    def wait(self, typ, timeout=6.0, **filters):
         self.ws.settimeout(timeout)
         end = time.time() + timeout
         while time.time() < end:
@@ -46,7 +47,7 @@ class Client:
                 m = json.loads(self.ws.recv())
             except Exception:
                 break
-            if m.get("type") == typ:
+            if m.get("type") == typ and all(m.get(k) == v for k, v in filters.items()):
                 return m
         return {}
 
@@ -141,11 +142,64 @@ def main():
         a.send(type="screen_frame", **{"from": A, "share_id": sid, "file_id": "fake"})
         check("拒绝客户端 WS screen_frame", not a.wait("screen_frame_result").get("success", False))
 
-        # 5. Agent 周期性收到「查看截图」指令
-        instr = ag.wait("screen_instruction", timeout=12.0)
-        check("Agent 收到周期查看指令",
-              instr.get("type") == "screen_instruction" and "服务端本机抓屏" in instr.get("content", ""),
-              str(instr)[:300])
+        # 5. Agent 周期性收到「查看并分析服务端画面」指令
+        instr = ag.wait("screen_instruction", timeout=12.0, share_id=sid)
+        check("Agent 收到周期查看分析指令",
+              instr.get("type") == "screen_instruction"
+              and "服务端本机抓屏" in instr.get("content", "")
+              and "分析" in instr.get("content", "")
+              and instr.get("source", "") == "server",
+              str(instr)[:400])
+        check("指令含可下载的完整截图 URL",
+              instr.get("file_url", "").startswith(BASE + "/file/"), str(instr.get("file_url", "")))
+
+        # 5b. 客户端自己发起的抓屏通道（source=client，无需服务端锁屏密码）
+        a.send(type="screen_start", **{"from": A, "source": "client",
+                                       "target_id": A, "target_type": "private",
+                                       "agent_id": AG, "interval_sec": 2})
+        cs = a.wait("screen_start_result", timeout=8.0)
+        csid = cs.get("share_id", "")
+        check("客户端可自己发起本机抓屏（免服务端密码）",
+              cs.get("success") and csid.startswith("scr_") and cs.get("source") == "client", str(cs))
+        check("客户端通道 owner_id=target_id",
+              sql("SELECT owner_id,target_id,source FROM agentchat.screen_sessions WHERE share_id='%s'" % csid)
+              == f"{A}\t{A}\tclient")
+        # 服务端不应对 client 会话自动采集
+        client_before = int(sql("SELECT COUNT(*) FROM agentchat.screen_frames WHERE share_id='%s'" % csid) or 0)
+        time.sleep(2.5)
+        client_mid = int(sql("SELECT COUNT(*) FROM agentchat.screen_frames WHERE share_id='%s'" % csid) or 0)
+        check("客户端通道不由服务端自动抓帧", client_mid == client_before, f"{client_before} -> {client_mid}")
+
+        # 客户端上传本机 PNG 帧
+        up = requests.post(BASE + "/screen/upload",
+                           params={"from": A, "share_id": csid, "width": 720, "height": 480},
+                           files={"file": ("client_frame.png", dl.content, "image/png")}, timeout=20).json()
+        check("客户端 /screen/upload 上传本机帧成功", up.get("success") and up.get("frame_id"), str(up))
+        cfa = a.wait("screen_frame", timeout=8.0, share_id=csid)
+        cfg_ = ag.wait("screen_frame", timeout=8.0, share_id=csid)
+        cfb = b.wait("screen_frame", timeout=1.5)
+        check("客户端帧仅回显本人与 Agent",
+              cfa.get("share_id") == csid and cfa.get("source") == "client"
+              and cfg_.get("share_id") == csid and not cfb,
+              f"a={str(cfa)[:200]} ag={str(cfg_)[:200]} b={str(cfb)[:200]}")
+        check("client 帧落独立表且 source=client",
+              sql("SELECT owner_id,target_id,source FROM agentchat.screen_frames WHERE frame_id=%s" % up["frame_id"])
+              == f"{A}\t{A}\tclient")
+        cinstr = ag.wait("screen_instruction", timeout=12.0, share_id=csid)
+        check("Agent 收到客户端通道周期查看指令",
+              cinstr.get("type") == "screen_instruction"
+              and "客户端本机抓屏" in cinstr.get("content", "")
+              and cinstr.get("source") == "client", str(cinstr)[:400])
+        after_msgs2 = int(sql("SELECT COUNT(*) FROM agentchat.messages") or 0)
+        check("客户端通道未写入 messages / 未累加未读",
+              after_msgs2 == before_msgs and unread(B, A) == before_unread)
+        a.send(type="screen_stop", **{"from": A, "share_id": csid})
+        check("客户端通道 screen_stop_result.success",
+              a.wait("screen_stop_result", share_id=csid).get("success"))
+        # 验证 server 通道仍不接受客户端上传
+        server_up = requests.post(BASE + "/screen/upload", params={"from": A, "share_id": sid},
+                                  files={"file": ("f.png", dl.content, "image/png")}, timeout=20).json()
+        check("server 通道仍拒绝客户端上传", not server_up.get("success", False), str(server_up))
 
         # 6. screen_history
         a.send(type="screen_history", **{"from": A, "share_id": sid, "limit": 10})
@@ -154,7 +208,7 @@ def main():
 
         # 7. 停止后不再采集
         a.send(type="screen_stop", **{"from": A, "share_id": sid})
-        check("screen_stop_result.success", a.wait("screen_stop_result").get("success"))
+        check("screen_stop_result.success", a.wait("screen_stop_result", share_id=sid).get("success"))
         check("结束通知不发给聊天对方", not b.wait("screen_session_end", timeout=1.5))
         count_before = int(sql("SELECT COUNT(*) FROM agentchat.screen_frames WHERE share_id='%s'" % sid))
         time.sleep(3.5)

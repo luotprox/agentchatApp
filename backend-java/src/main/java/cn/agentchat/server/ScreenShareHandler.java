@@ -14,12 +14,14 @@ import java.util.logging.Logger;
 /**
  * 实时屏幕快照（screen_frames / screen_sessions）业务处理。
  *
- * 设计：
- *  - 帧只写入独立的 screen_frames 表，绝不写 messages / group_messages，也不累加 unread_count；
- *  - 屏幕画面永远来自发起共享的客户端设备（桌面本机 / Android MediaProjection），服务端不抓屏；
- *  - 帧的 owner_id 与 target_id 强制为同一账户（发起者本人），不指定聊天对方为接收者、
+ * 设计（双通道，均走独立表，绝不写 messages / group_messages、不累加 unread_count）：
+ *  - source=server：服务端所在机器本机抓屏，开启前必须由客户端提交服务端机器系统锁屏密码，
+ *    服务端经 PAM 实时校验；画面由 ScreenCaptureService 定时采集，客户端不得上传帧；
+ *  - source=client：客户端自己设备本机抓屏（桌面本机 / Android MediaProjection），由客户端自己发起、
+ *    无需服务端锁屏密码，按 interval_sec 通过 POST /screen/upload 上传帧；
+ *  - 两通道的 owner_id 与 target_id 强制为同一账户（发起者本人），不指定聊天对方为接收者、
  *    不向聊天对方广播；仅回显发起者本人与其指定的 Agent；
- *  - 系统锁屏口令鉴权在客户端本机完成（桌面端 PAM / Android Keyguard），服务端只校验 share_id 归属。
+ *  - Agent 周期查看指令由 ScreenAgentNudgeService 统一下发并附带画面来源说明。
  */
 public final class ScreenShareHandler {
 
@@ -42,6 +44,7 @@ public final class ScreenShareHandler {
 
     public static final class Session {
         public final String shareId;
+        public final String source;
         public final String ownerId;
         public final String targetId;
         public final String targetType;
@@ -53,10 +56,11 @@ public final class ScreenShareHandler {
         public final Timestamp lastFrameAt;
         public final Timestamp lastNudgeAt;
 
-        Session(String shareId, String ownerId, String targetId, String targetType, String agentId,
+        Session(String shareId, String source, String ownerId, String targetId, String targetType, String agentId,
                 int intervalSec, boolean active, Timestamp startedAt, Timestamp endedAt,
                 Timestamp lastFrameAt, Timestamp lastNudgeAt) {
             this.shareId = shareId;
+            this.source = "client".equals(source) ? "client" : "server";
             this.ownerId = ownerId;
             this.targetId = targetId;
             this.targetType = targetType;
@@ -73,6 +77,7 @@ public final class ScreenShareHandler {
     public static final class Frame {
         public long frameId;
         public String shareId = "";
+        public String source = "server";
         public String ownerId = "";
         public String targetId = "";
         public String targetType = "private";
@@ -94,16 +99,20 @@ public final class ScreenShareHandler {
             conn.send(result("screen_start_result", false, "缺少 from", null));
             return;
         }
-        // 必须输入服务端所在机器的系统锁屏密码，经本机 PAM 实时校验（无常量、不落盘、不写日志）
-        if (capture == null) {
-            conn.send(result("screen_start_result", false, "服务端屏幕采集服务不可用", null));
-            return;
+        // source=server：服务端所在机器本机抓屏，必须输入服务端系统锁屏密码，经本机 PAM 实时校验
+        // （无常量、不落盘、不写日志）；source=client：客户端抓自己设备的画面，自己发起、无需服务端密码。
+        String source = "client".equals(msg.source) ? "client" : "server";
+        if ("server".equals(source)) {
+            if (capture == null) {
+                conn.send(result("screen_start_result", false, "服务端屏幕采集服务不可用", null));
+                return;
+            }
+            if (!capture.verifySystemPassword(msg.password)) {
+                conn.send(result("screen_start_result", false, "服务端系统锁屏密码不正确或无图形会话权限", null));
+                return;
+            }
         }
-        if (!capture.verifySystemPassword(msg.password)) {
-            conn.send(result("screen_start_result", false, "服务端系统锁屏密码不正确或无图形会话权限", null));
-            return;
-        }
-        // 共享的是服务端所在机器的屏幕；owner_id 与 target_id 为同一账户（发起者本人），
+        // 两通道的 owner_id 与 target_id 均为同一账户（发起者本人），
         // 忽略客户端旧字段里的 to / target_id / target_type，不向聊天对方广播。
         String target = owner;
         String targetType = "private";
@@ -112,23 +121,25 @@ public final class ScreenShareHandler {
         String shareId = "scr_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
 
         try {
-            sql.exec("INSERT INTO screen_sessions (share_id, owner_id, target_id, target_type, agent_id, interval_sec, active) "
-                            + "VALUES (?, ?, ?, ?, ?, ?, 1)",
-                    shareId, owner, target, targetType, agentId, interval);
+            sql.exec("INSERT INTO screen_sessions (share_id, source, owner_id, target_id, target_type, agent_id, interval_sec, active) "
+                            + "VALUES (?, ?, ?, ?, ?, ?, ?, 1)",
+                    shareId, source, owner, target, targetType, agentId, interval);
         } catch (SQLException e) {
             conn.send(result("screen_start_result", false, "创建会话失败: " + e.getMessage(), null));
             return;
         }
         WsMessage ok = result("screen_start_result", true, "屏幕共享已开启", shareId);
         ok.shareId = shareId;
+        ok.source = source;
         ok.intervalSec = interval;
         ok.agentId = agentId;
         ok.targetId = target;
         ok.targetType = targetType;
         conn.send(ok);
+        String sourceLabel = "server".equals(source) ? "服务端所在机器屏幕" : "本客户端设备屏幕";
         notifySession(shareId, owner, target, targetType, "screen_session_notify",
-                owner + " 开启了本客户端屏幕共享（仅回显本人与指定 Agent，独立截图通道、不计入聊天记录）");
-        LOG.info("[屏幕共享] 开启 share=" + shareId + " owner=target=" + owner
+                owner + " 开启了" + sourceLabel + "共享（仅回显本人与指定 Agent，独立截图通道、不计入聊天记录）");
+        LOG.info("[屏幕共享] 开启 share=" + shareId + " source=" + source + " owner=target=" + owner
                 + " agent=" + agentId + " interval=" + interval + "s");
     }
 
@@ -149,10 +160,10 @@ public final class ScreenShareHandler {
         LOG.info("[屏幕共享] 结束 share=" + shareId + " owner=" + s.ownerId);
     }
 
-    // ---------- WS: screen_frame（画面只由服务端本机采集，客户端发送帧一律拒绝） ----------
+    // ---------- WS: screen_frame（客户端帧一律经 HTTP /screen/upload 上传，WS 不接受伪帧） ----------
 
     public void frame(WsEndpoint conn, WsMessage msg) {
-        conn.send(result("screen_frame_result", false, "屏幕画面由服务端本机采集，客户端不发送帧", msg.shareId));
+        conn.send(result("screen_frame_result", false, "屏幕帧请经 /screen/upload 上传，WS 不接收客户端帧", msg.shareId));
     }
 
     /** 服务端本机采集一帧：落 files + screen_frames 并仅广播给发起者本人与指定 Agent。 */
@@ -179,6 +190,7 @@ public final class ScreenShareHandler {
         }
         Frame f = new Frame();
         f.shareId = s.shareId;
+        f.source = "server".equals(s.source) ? "server" : "client";
         f.ownerId = s.ownerId;
         f.targetId = s.targetId;
         f.targetType = s.targetType;
@@ -196,9 +208,10 @@ public final class ScreenShareHandler {
     /** 登记已上传帧：落 screen_frames 表并广播给目标与 Agent。 */
     public void registerFrame(Frame f) throws SQLException {
         long id = sql.insertAndGetId(
-                "INSERT INTO screen_frames (share_id, owner_id, target_id, target_type, file_id, "
-                        + "file_url, file_name, file_size, width, height) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                f.shareId, f.ownerId, f.targetId, f.targetType, f.fileId,
+                "INSERT INTO screen_frames (share_id, source, owner_id, target_id, target_type, file_id, "
+                        + "file_url, file_name, file_size, width, height) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                f.shareId, "client".equals(f.source) ? "client" : "server",
+                f.ownerId, f.targetId, f.targetType, f.fileId,
                 f.fileUrl, f.fileName, f.fileSize, f.width, f.height);
         f.frameId = id;
         if (f.time.isEmpty()) {
@@ -223,6 +236,7 @@ public final class ScreenShareHandler {
         out.fileType = f.fileType;
         out.fileUrl = f.fileUrl;
         out.shareId = f.shareId;
+        out.source = "client".equals(f.source) ? "client" : "server";
         out.frameId = (int) Math.min(Integer.MAX_VALUE, f.frameId);
         out.width = f.width;
         out.height = f.height;
@@ -312,12 +326,12 @@ public final class ScreenShareHandler {
         if (shareId == null || shareId.isEmpty()) return null;
         try {
             return sql.one(
-                    "SELECT share_id, owner_id, target_id, target_type, agent_id, interval_sec, active, "
+                    "SELECT share_id, source, owner_id, target_id, target_type, agent_id, interval_sec, active, "
                             + "started_at, ended_at, last_frame_at, last_nudge_at FROM screen_sessions WHERE share_id=? AND active=1",
                     rs -> new Session(
                             rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4),
-                            rs.getString(5), rs.getInt(6), rs.getInt(7) != 0,
-                            rs.getTimestamp(8), rs.getTimestamp(9), rs.getTimestamp(10), rs.getTimestamp(11)),
+                            rs.getString(5), rs.getString(6), rs.getInt(7), rs.getInt(8) != 0,
+                            rs.getTimestamp(9), rs.getTimestamp(10), rs.getTimestamp(11), rs.getTimestamp(12)),
                     shareId);
         } catch (SQLException e) {
             return null;
@@ -327,12 +341,12 @@ public final class ScreenShareHandler {
     public List<Session> activeSessions() {
         try {
             return sql.query(
-                    "SELECT share_id, owner_id, target_id, target_type, agent_id, interval_sec, active, "
+                    "SELECT share_id, source, owner_id, target_id, target_type, agent_id, interval_sec, active, "
                             + "started_at, ended_at, last_frame_at, last_nudge_at FROM screen_sessions WHERE active=1",
                     rs -> new Session(
                             rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4),
-                            rs.getString(5), rs.getInt(6), rs.getInt(7) != 0,
-                            rs.getTimestamp(8), rs.getTimestamp(9), rs.getTimestamp(10), rs.getTimestamp(11)));
+                            rs.getString(5), rs.getString(6), rs.getInt(7), rs.getInt(8) != 0,
+                            rs.getTimestamp(9), rs.getTimestamp(10), rs.getTimestamp(11), rs.getTimestamp(12)));
         } catch (SQLException e) {
             return List.of();
         }
@@ -342,29 +356,44 @@ public final class ScreenShareHandler {
         if (shareId == null || shareId.isEmpty()) return null;
         try {
             return sql.one(
-                    "SELECT frame_id, share_id, owner_id, target_id, target_type, file_id, file_url, "
+                    "SELECT frame_id, share_id, source, owner_id, target_id, target_type, file_id, file_url, "
                             + "file_name, file_size, width, height, created_at FROM screen_frames "
                             + "WHERE share_id=? ORDER BY frame_id DESC LIMIT 1",
                     rs -> {
                         Frame f = new Frame();
                         f.frameId = rs.getLong(1);
                         f.shareId = nn(rs.getString(2));
-                        f.ownerId = nn(rs.getString(3));
-                        f.targetId = nn(rs.getString(4));
-                        f.targetType = nn(rs.getString(5));
-                        f.fileId = nn(rs.getString(6));
-                        f.fileUrl = nn(rs.getString(7));
-                        f.fileName = nn(rs.getString(8));
-                        f.fileSize = rs.getLong(9);
-                        f.width = rs.getInt(10);
-                        f.height = rs.getInt(11);
-                        Timestamp ts = rs.getTimestamp(12);
+                        f.source = "client".equals(rs.getString(3)) ? "client" : "server";
+                        f.ownerId = nn(rs.getString(4));
+                        f.targetId = nn(rs.getString(5));
+                        f.targetType = nn(rs.getString(6));
+                        f.fileId = nn(rs.getString(7));
+                        f.fileUrl = nn(rs.getString(8));
+                        f.fileName = nn(rs.getString(9));
+                        f.fileSize = rs.getLong(10);
+                        f.width = rs.getInt(11);
+                        f.height = rs.getInt(12);
+                        Timestamp ts = rs.getTimestamp(13);
                         f.time = ts == null ? "" : ts.toLocalDateTime().format(TIME_FMT);
                         return f;
                     },
                     shareId);
         } catch (SQLException e) {
             return null;
+        }
+    }
+
+    /** 最近 N 帧的 URL（正序，供 Agent 对比连续画面、分析变化原因）。 */
+    public List<String> recentFrameUrls(String shareId, int n) {
+        if (shareId == null || shareId.isEmpty()) return List.of();
+        try {
+            return sql.query(
+                    "SELECT file_url FROM (SELECT file_url, frame_id FROM screen_frames WHERE share_id=? "
+                            + "ORDER BY frame_id DESC LIMIT ?) t ORDER BY frame_id ASC",
+                    rs -> nn(rs.getString(1)),
+                    shareId, Math.max(1, Math.min(10, n)));
+        } catch (SQLException e) {
+            return List.of();
         }
     }
 

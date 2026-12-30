@@ -5,6 +5,12 @@ Kotlin + Jetpack Compose + OkHttp，最低 Android 8.0（minSdk 26）。
 
 ## 版本
 
+- **1.0.6**（对应后端 `26.12+cn4`）：双通道实时截图 + Agent 周期查看分析：
+  - 「服务端屏幕」（`source=server`）：输入**服务端所在机器**的系统锁屏密码，由服务端 PAM 实时校验并采集服务端本机画面；
+  - 「本机抓屏」（`source=client`）：由客户端自己发起，MediaProjection 系统授权后按 2–5 秒一帧经 `POST /screen/upload` 上传本机画面，无需服务端密码；
+  - 两条通道均 `owner_id = target_id = 发起者本人`，仅回显本人与指定 Agent，不发给聊天对方，独立表 30 天清理、不写聊天记录/不计未读；
+  - Agent 按帧周期收到 `screen_instruction`，下载图片并对比连续帧，周期性分析画面异常原因（静默帧不刷屏）。
+- **1.0.5**（对应后端 `26.12+cn3`）：修正语义为服务端本机采集画面 + 服务端系统锁屏密码 PAM 实时校验，移除客户端 Keyguard 与 MediaProjection 权限；`owner_id = target_id = 发起者本人`，拒绝客户端上传帧。
 - **1.0.4**：实时屏幕共享升级为独立通道 + 系统锁屏口令鉴权（**本版起后端新增 2 张表与 4 类协议，不再是后端零改动**）：
   - 开启前必须通过**系统锁屏凭证**（Android `KeyguardManager.createConfirmDeviceCredentialIntent` / 桌面端 PAM `libpam`），口令不写成常量、不落盘，随系统锁屏密码修改而同步变化；
   - 截图写入独立 `screen_frames` 表（会话状态 `screen_sessions`），走 `POST /screen/upload` + `screen_frame` 广播，**不再污染 `messages`/`group_messages`、不计未读**；
@@ -23,9 +29,12 @@ Kotlin + Jetpack Compose + OkHttp，最低 Android 8.0（minSdk 26）。
 - 好友搜索 / 加好友 / 好友申请处理 / 删好友；建群 / 入群 / 邀请 / 处理群邀请 / 成员踢出 / 退群 / 解散
 - 文件、图片上传（`POST /upload`）、图片预览（Coil）、文件下载到 app 私有目录并交给系统应用打开
 - 在线列表、Agent 守护列表与 `agent_status` 只读展示
-- 实时屏幕共享（1.0.4）：聊天页顶栏「屏幕共享」→ 配置 Agent/间隔 → **系统锁屏密码验证**（Keyguard）→ 授权屏幕录制 → 前台服务约 0.5 fps 抓屏、缩到 720 宽 JPEG，走 `POST /screen/upload` 写入独立 `screen_frames` 表，服务端广播 `screen_frame`（不入聊天记录、不计未读，30 天后自动清理）；可指定 Agent 周期性收到 `screen_instruction` 查看最新截图。Android 14+ 要求的 `mediaProjection` 前台服务类型与权限已声明。
+- 双通道实时截图（1.0.6）：聊天页顶栏「屏幕共享」→ 选择画面来源、Agent 与周期：
+  - 「服务端机器画面」：输入**服务端所在机器的系统锁屏密码**（服务端 PAM 实时校验，不保存常量），由服务端本机定时抓屏并广播 `screen_frame`；
+  - 「本机手机画面」：Android MediaProjection 系统授权 → 前台服务按 2–5 秒一帧抓屏、缩到 720 宽 JPEG，经 `POST /screen/upload` 写入独立 `screen_frames` 表并广播 `screen_frame`（不入聊天记录、不计未读，30 天后自动清理）。
+  - 两通道均仅回显本人与指定 Agent；Agent 周期收到 `screen_instruction` 查看并分析画面。Android 14+ 要求的 `mediaProjection` 前台服务类型与权限已声明。
 
-> **屏幕上共享的安全边界**：本功能可让会话对端看到本机实时画面，因此必须由人类在客户端输入**真实的系统锁屏密码**（Android Keyguard / Linux PAM 实时校验系统口令，APP/服务端均不保存密码常量），且设备未设置锁屏密码时直接拒绝开启。截图独立存表并 30 天自动清理，服务端只接受由 `screen_start` 签发、且归属发起者的 `share_id`。
+> **安全边界**：`source=server` 属高危操作，须由人类输入**服务端机器的真实系统锁屏密码**（服务端 Linux PAM 实时校验，不设常量、不落盘）；`source=client` 须经 Android 系统录屏授权，由本人发起。两通道均强制 `owner_id = target_id = 发起者本人`，仅本人与指定 Agent 可见、不发给聊天对方；截图独立存表并 30 天自动清理，服务端只接受由 `screen_start` 签发、且归属发起者的 `share_id`。
 >
 > **不是实时视频流**：约 0.5–0.7 fps 的截图连拍；真·实时视频需要后端新增流媒体/WebRTC 信令通道。
 >

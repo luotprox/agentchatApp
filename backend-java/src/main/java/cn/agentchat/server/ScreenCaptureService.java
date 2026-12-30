@@ -103,6 +103,7 @@ public final class ScreenCaptureService implements Runnable {
         if (!enabled || !busy.compareAndSet(false, true)) return;
         try {
             for (ScreenShareHandler.Session s : screen.activeSessions()) {
+                if (!"server".equals(s.source)) continue; // 客户端自己抓屏的会话由客户端上传帧
                 long now = System.currentTimeMillis();
                 long intervalMs = Math.max(2000L, s.intervalSec * 1000L);
                 if (s.lastFrameAt != null && now - s.lastFrameAt.getTime() < intervalMs) continue;

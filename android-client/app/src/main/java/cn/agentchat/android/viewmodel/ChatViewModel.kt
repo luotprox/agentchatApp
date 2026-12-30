@@ -1,12 +1,16 @@
 package cn.agentchat.android.viewmodel
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import cn.agentchat.android.AgentChatApp
 import cn.agentchat.android.net.ChatSocket
+import cn.agentchat.android.screen.ScreenShareController
+import cn.agentchat.android.screen.ScreenShareService
 import cn.agentchat.android.net.ConnState
 import cn.agentchat.android.net.UploadInfo
 import cn.agentchat.android.protocol.ChatMsg
@@ -50,6 +54,7 @@ data class UiState(
     val uploading: Boolean = false,
     val screenSharing: Boolean = false,
     val shareId: String = "",
+    val screenSource: String = "server",
     val screenAgentId: String = "",
     val screenInterval: Int = 20,
     val screenFrameCount: Int = 0,
@@ -322,9 +327,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    // ---------------- 服务端屏幕共享（服务端机器锁屏口令鉴权 + 独立 screen_frames 表） ----------------
+    // ---------------- 双通道实时截图（server=服务端本机 / client=客户端本机，独立 screen_frames 表） ----------------
 
-    /** 输入服务端所在机器的系统锁屏密码，由服务端本机 PAM 校验并采集服务端画面。 */
+    private var pendingCapture: Pair<Int, Intent?>? = null
+    private var pendingCaptureIntervalMs = 2000L
+
+    /** 通道 A：输入服务端所在机器的系统锁屏密码，由服务端本机 PAM 校验并采集服务端画面。 */
     fun startScreenShare(agentId: String, intervalSec: Int, password: String) {
         val st = _ui.value
         if (!st.loggedIn || st.myId.isEmpty()) {
@@ -335,6 +343,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             toast("请输入服务端机器的系统锁屏密码")
             return
         }
+        pendingCapture = null
         // owner_id = target_id = 本人，画面来自服务端机器，不采集手机屏幕
         _ui.update { it.copy(screenAgentId = agentId, screenInterval = intervalSec, screenFrameCount = 0) }
         send(
@@ -344,6 +353,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 "to" to st.myId,
                 "target_id" to st.myId,
                 "target_type" to "private",
+                "source" to "server",
                 "agent_id" to agentId,
                 "interval_sec" to intervalSec,
                 "password" to password,
@@ -351,11 +361,73 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    /** 通道 B：已获得 Android MediaProjection 授权，客户端自己发起本机画面抓屏（无需服务端密码）。 */
+    fun onLocalCaptureGranted(resultCode: Int, data: Intent?, agentId: String, intervalSec: Int) {
+        val st = _ui.value
+        if (data == null || resultCode == 0) {
+            toast("未获得系统录屏授权，已取消本机抓屏")
+            return
+        }
+        if (!st.loggedIn || st.myId.isEmpty()) {
+            toast("请先登录")
+            return
+        }
+        pendingCapture = resultCode to data
+        pendingCaptureIntervalMs = intervalSec.coerceIn(2, 5) * 1000L
+        _ui.update { it.copy(screenAgentId = agentId, screenInterval = intervalSec, screenFrameCount = 0) }
+        send(
+            ws(
+                Req.SCREEN_START,
+                "from" to st.myId,
+                "to" to st.myId,
+                "target_id" to st.myId,
+                "target_type" to "private",
+                "source" to "client",
+                "agent_id" to agentId,
+                "interval_sec" to intervalSec,
+            ),
+        )
+    }
+
+    /** 收到 screen_start_result.success 且 source=client 后，启动前台本机抓帧服务。 */
+    private fun startCaptureService(shareId: String) {
+        val pending = pendingCapture ?: return
+        pendingCapture = null
+        val (resultCode, data) = pending
+        val app = getApplication<Application>()
+        ScreenShareController.onFrame = { bytes, w, h ->
+            viewModelScope.launch {
+                val st = _ui.value
+                http.uploadScreenFrame(st.server, st.myId, shareId, bytes, w, h)
+                    .onFailure { toast("本机截图上传失败：${it.message ?: "网络错误"}") }
+            }
+        }
+        ScreenShareController.onStopped = {
+            _ui.update { it.copy(screenSharing = false, shareId = "") }
+        }
+        val intent = Intent(app, ScreenShareService::class.java).apply {
+            action = ScreenShareController.ACTION_START
+            putExtra(ScreenShareController.EXTRA_RESULT_CODE, resultCode)
+            putExtra(ScreenShareController.EXTRA_RESULT_DATA, data)
+            putExtra(ScreenShareController.EXTRA_INTERVAL_MS, pendingCaptureIntervalMs)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) app.startForegroundService(intent)
+        else app.startService(intent)
+    }
+
     fun stopScreenShare() {
         val st = _ui.value
         if (st.shareId.isNotEmpty()) {
             send(ws(Req.SCREEN_STOP, "from" to st.myId, "share_id" to st.shareId))
         }
+        pendingCapture = null
+        val app = getApplication<Application>()
+        runCatching {
+            app.startService(Intent(app, ScreenShareService::class.java).apply {
+                action = ScreenShareController.ACTION_STOP
+            })
+        }
+        ScreenShareController.sharing = false
         _ui.update { it.copy(screenSharing = false, shareId = "") }
     }
 
@@ -513,9 +585,23 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
             "screen_start_result" -> {
                 if (e.success && e.shareId.isNotEmpty()) {
-                    _ui.update { it.copy(screenSharing = true, shareId = e.shareId, screenFrameCount = 0) }
-                    toast("服务端屏幕共享已开启：帧存独立表，30 天后自动清理")
-                } else toast(e.msg.ifEmpty { "开启屏幕共享失败" })
+                    val src = if (e.source == "client") "client" else "server"
+                    _ui.update {
+                        it.copy(
+                            screenSharing = true, shareId = e.shareId,
+                            screenSource = src, screenFrameCount = 0,
+                        )
+                    }
+                    if (src == "client") {
+                        startCaptureService(e.shareId)
+                        toast("本机画面抓屏已开启：仅回显本人与指定 Agent，30 天后自动清理")
+                    } else {
+                        toast("服务端屏幕共享已开启：帧存独立表，30 天后自动清理")
+                    }
+                } else {
+                    pendingCapture = null
+                    toast(e.msg.ifEmpty { "开启屏幕共享失败" })
+                }
             }
 
             "screen_stop_result" -> {

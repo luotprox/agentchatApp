@@ -62,6 +62,7 @@ public class WsMessage {
     @JsonProperty("interval_sec") public int intervalSec;
     @JsonProperty("agent_id") public String agentId;
     @JsonProperty("target_type") public String targetType;
+    @JsonProperty("source") public String source;
 
     public WsMessage() {
     }
@@ -124,6 +125,7 @@ public class WsMessage {
         if (intervalSec > 0) m.put("interval_sec", intervalSec);
         Json.putIfPresent(m, "agent_id", agentId);
         Json.putIfPresent(m, "target_type", targetType);
+        Json.putIfPresent(m, "source", source);
         return m;
     }
 

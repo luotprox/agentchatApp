@@ -78,6 +78,7 @@ done
 install -m 0644 "$ROOT/frontend/chat_gui.py" "$STAGE/usr/share/agentchat/frontend/chat_gui.py"
 install -m 0644 "$ROOT/frontend/gui_compat.py" "$STAGE/usr/share/agentchat/frontend/gui_compat.py"
 install -m 0644 "$ROOT/frontend/screen_auth.py" "$STAGE/usr/share/agentchat/frontend/screen_auth.py"
+install -m 0644 "$ROOT/frontend/screen_capture.py" "$STAGE/usr/share/agentchat/frontend/screen_capture.py"
 
 # scripts：GUI/构建命令会按项目根寻找这两个脚本，另附自动建库授权脚本
 install -m 0644 "$ROOT/scripts/build_acp_profiles.py" "$STAGE/usr/share/agentchat/scripts/build_acp_profiles.py"

@@ -27,11 +27,11 @@ APK_SRC = Path("/home/ltx/WorkBuddy/2026-12-30-16-04-19")
 GITEE_API = "https://gitee.com/api/v5/repos/qq2297414100/agentchatApp"
 GITEE_LIMIT = 100 * 1024 * 1024
 
-VERSION = "26.12+cn3"
-APK_VERSION = "1.0.5"
+VERSION = "26.12+cn4"
+APK_VERSION = "1.0.6"
 GH_TAG = f"v{VERSION}-java"
-GITEE_TAG = "v26.12-cn3-java"
-RELEASE_NAME = f"AgentChat {VERSION} Java 后端版（实时屏幕共享 + 分离包 + Android APK）"
+GITEE_TAG = "v26.12-cn4-java"
+RELEASE_NAME = f"AgentChat {VERSION} Java 后端版（双通道截图 + Agent 周期分析 + 分离包 + Android APK）"
 
 CORE_ASSETS = [
     f"agentchat_{VERSION}_amd64.deb",
@@ -116,21 +116,22 @@ def prepare():
         f"# AgentChat {VERSION}",
         "",
         "## 本次更新",
-        "- **实时屏幕共享（服务端本机采集）**：桌面 GTK4 与 Android APK 1.0.5 输入服务端所在机器的系统锁屏密码，"
-        "服务端经 Linux PAM 实时校验（不设常量、不落盘、不广播，服务端密码一改即同步生效）；"
-        "画面由服务端本机采集，仅回显发起者本人与指定 Agent（`owner_id=target_id=发起者`，不发给聊天对方）。",
-        "- **截图独立存储**：新增 `screen_frames` / `screen_sessions` 表，服务端 `ScreenCaptureService` 采集，"
-        "`ScreenRetentionService` 每 6 小时清理超过 30 天（默认，`AGENTCHAT_SCREEN_RETENTION_DAYS` 可调）旧帧。",
-        "- **Agent 周期查看截图**：指定接收 Agent 按新帧收到 `screen_instruction`"
-        "（`AGENTCHAT_SCREEN_NUDGE=0` 关闭）。",
+        "- **双通道实时截图**：`screen_start.source=server` 采集服务端所在机器画面（输入服务端系统锁屏密码，"
+        "经 Linux PAM 实时校验）；`source=client` 由客户端自己发起抓拍本机画面上传（桌面 `screen_capture.py` / "
+        "Android MediaProjection，无需服务端密码）。两通道均 `owner_id=target_id=发起者`，仅回显本人与指定 Agent。",
+        "- **Agent 周期查看与分析画面**：修正旧版反向指令文案；`ScreenAgentNudgeService` 随新帧下发含来源、"
+        "完整 URL 与最近 3 帧的 `screen_instruction`；Agent 下载帧、对比变化并交给绑定的 agent runtime 分析异常原因，"
+        "静默帧不刷屏，画面静止时周期兜底巡检。",
+        "- **独立存储与清理**：`screen_frames` / `screen_sessions` 新增 `source` 列（平滑升级），"
+        "`ScreenRetentionService` 每 6 小时清理超过 30 天（默认）旧帧与无引用文件。",
         "- **客户端/服务端分离包**：纯客户端与纯服务端各有 deb / AppImage，服务端另有绿色 tar.gz；"
-        "客户端不含后端/Agent/JRE，服务端不含 GUI。",
-        "- **Android 客户端 APK 1.0.5**：Kotlin + Compose + OkHttp，对接受现有后端协议。",
+        "客户端含无 PAM 依赖的 `screen_capture.py`，不含后端/Agent/JRE/服务端 `screen_auth.py`。",
+        "- **Android 客户端 APK 1.0.6**：Kotlin + Compose + OkHttp，聊天页可选「服务端机器画面」或「本机手机画面」。",
         "",
         "## 下载",
         "| 文件 | 说明 |",
         "|---|---|",
-        f"| `agentchat-client_{VERSION}_amd64.deb` / `_x86_64.AppImage` | 纯客户端（不抓屏、不含 screen_auth.py） |",
+        f"| `agentchat-client_{VERSION}_amd64.deb` / `_x86_64.AppImage` | 纯客户端（含本机抓屏 `screen_capture.py`，不含服务端 screen_auth.py） |",
         f"| `agentchat-server_{VERSION}_amd64.deb` / `_x86_64.AppImage` / `_x86_64.tar.gz` | 纯服务端（Java 21 自包含后端 + `scripts/screen_auth.py` PAM 本机采集 + Agent 运行时） |",
         f"| `agentchat_{VERSION}_amd64.deb` / `_x86_64.AppImage` | 一体化单机包（服务端 + GUI） |",
         f"| `agentchat-separated_{VERSION}.zip` | 分离版整包（GitHub 完整单 zip；Gitee 见 .z01/.z02/.zip 分卷） |",

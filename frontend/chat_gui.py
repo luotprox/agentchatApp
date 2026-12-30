@@ -103,9 +103,11 @@ class AgentChatGUI:
         self.my_password = password
         self.running = False
         self.group_info = {}  # 群组ID -> {group_name, owner_id}
-        # 实时屏幕共享状态（独立表 screen_frames，系统锁屏口令鉴权后方可开启）
+        # 实时屏幕共享状态（独立表 screen_frames；server=服务端本机 / client=客户端本机）
         self.screen_share_id = ""
+        self.screen_source = ""
         self.screen_share_stop = threading.Event()
+        self._local_capture_thread = None
 
         self.friends = []      # 好友 ID 列表
         self.groups = []       # 群组 ID 列表
@@ -1438,9 +1440,13 @@ class AgentChatGUI:
         btn_send_file.connect("clicked", lambda b: self.do_send_file())
         bottom_box.append(btn_send_file)
 
-        self.btn_screen_share = Gtk.Button(label="屏幕共享")
+        self.btn_screen_share = Gtk.Button(label="服务端屏幕")
         self.btn_screen_share.connect("clicked", lambda b: self.do_toggle_screen_share())
         bottom_box.append(self.btn_screen_share)
+
+        self.btn_local_screen = Gtk.Button(label="本机抓屏")
+        self.btn_local_screen.connect("clicked", lambda b: self.do_toggle_local_screen())
+        bottom_box.append(self.btn_local_screen)
 
         btn_send = Gtk.Button(label="发送")
         btn_send.connect("clicked", lambda b: self.do_send())
@@ -1804,8 +1810,9 @@ class AgentChatGUI:
         elif msg_type == "screen_start_result":
             if data.get("success"):
                 self._on_screen_start_result(data)
+                src = "本机抓屏" if data.get("source") == "client" else "服务端屏幕"
                 self._set_status(
-                    f"屏幕共享已开启（会话 {data.get('share_id')}，独立截图表存储，30 天后自动清理）"
+                    f"{src}已开启（会话 {data.get('share_id')}，独立截图表存储，30 天后自动清理）"
                 )
             else:
                 self._set_status(f"开启屏幕共享失败：{data.get('msg')}")
@@ -1813,6 +1820,7 @@ class AgentChatGUI:
 
         elif msg_type == "screen_stop_result":
             self.screen_share_id = ""
+            self.screen_source = ""
             self._set_status("屏幕共享已结束")
             self._refresh_screen_share_button()
 
@@ -3165,19 +3173,122 @@ class AgentChatGUI:
                 return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
             n /= 1024.0
 
-    # ---------- 实时屏幕共享（系统锁屏口令动态鉴权 + 独立截图表） ----------
+    # ---------- 实时屏幕共享（双通道：server 服务端本机 / client 客户端本机，独立截图表） ----------
 
     def _refresh_screen_share_button(self):
         try:
-            self.btn_screen_share.set_label("停止共享" if self.screen_share_id else "屏幕共享")
+            active = bool(self.screen_share_id)
+            self.btn_screen_share.set_label(
+                "停止服务端画面" if active and self.screen_source == "server" else "服务端屏幕"
+            )
+            self.btn_local_screen.set_label(
+                "停止本机抓屏" if active and self.screen_source == "client" else "本机抓屏"
+            )
         except Exception:
             pass
 
     def do_toggle_screen_share(self):
         if self.screen_share_id:
-            self.stop_screen_share()
+            if self.screen_source == "server":
+                self.stop_screen_share()
+            else:
+                self._show_error("提示", "请先停止本机抓屏")
             return
         self.show_screen_auth_dialog()
+
+    def do_toggle_local_screen(self):
+        if self.screen_share_id:
+            if self.screen_source == "client":
+                self.stop_screen_share()
+            else:
+                self._show_error("提示", "请先停止服务端屏幕共享")
+            return
+        self.show_local_screen_dialog()
+
+    @staticmethod
+    def _find_screen_capture_script():
+        here = os.path.dirname(os.path.abspath(__file__))
+        for p in (
+            os.path.join(here, "screen_capture.py"),
+            "/usr/share/agentchat-client/frontend/screen_capture.py",
+            "/usr/share/agentchat/frontend/screen_capture.py",
+        ):
+            if os.path.isfile(p):
+                return p
+        return ""
+
+    def show_local_screen_dialog(self):
+        """客户端自己发起本机抓屏：无需服务端锁屏密码，仅由本机抓图并上传独立截图表。"""
+        if not self.running or self.ws is None:
+            self._show_error("错误", "请先登录")
+            return
+        dlg = self._create_modal_window("本机抓屏（自己发起）", 440, 240)
+        box = dlg.get_child()
+        box.set_spacing(10)
+        box.append(Gtk.Label(
+            label="本机抓屏将定时采集当前客户端设备画面并上传独立截图表（30 天清理），"
+                  "仅回显本人与指定 Agent，不发给聊天对方；无需服务端锁屏密码。\n"
+                  "Agent 会按下面的间隔周期查看并分析画面。",
+            wrap=True, halign=Gtk.Align.START,
+        ))
+        agent_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        agent_box.append(Gtk.Label(label="周期查看截图的 Agent（可空）：", halign=Gtk.Align.START))
+        agent_entry = Gtk.Entry()
+        agent_entry.set_hexpand(True)
+        agent_entry.set_placeholder_text("例如 agent-1，留空则不指派")
+        if self.agent_accounts:
+            agent_entry.set_text(self.agent_accounts[0])
+        agent_box.append(agent_entry)
+        box.append(agent_box)
+
+        interval_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        interval_box.append(Gtk.Label(label="Agent 查看间隔（秒，抓拍 2–5 秒）：", halign=Gtk.Align.START))
+        interval_entry = Gtk.Entry()
+        interval_entry.set_text("20")
+        interval_entry.set_width_chars(6)
+        interval_box.append(interval_entry)
+        box.append(interval_box)
+
+        btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        btn_box.set_halign(Gtk.Align.END)
+        btn_cancel = Gtk.Button(label="取消")
+        btn_ok = Gtk.Button(label="开始抓屏")
+        btn_box.append(btn_cancel)
+        btn_box.append(btn_ok)
+        box.append(btn_box)
+
+        def on_cancel(_b):
+            dlg.close()
+
+        def on_ok(_b):
+            agent_id = agent_entry.get_text().strip()
+            try:
+                interval = max(2, min(300, int(interval_entry.get_text().strip() or "20")))
+            except ValueError:
+                interval = 20
+            dlg.close()
+            self._start_local_screen_share(agent_id, interval)
+            return False
+
+        btn_cancel.connect("clicked", on_cancel)
+        btn_ok.connect("clicked", on_ok)
+        dlg.present()
+
+    def _start_local_screen_share(self, agent_id="", interval_sec=20):
+        # 客户端本机抓屏，自己发起；owner_id = target_id = 发起者本人，无需服务端密码。
+        self.send({
+            "type": "screen_start",
+            "source": "client",
+            "from": self.my_id,
+            "to": self.my_id,
+            "target_id": self.my_id,
+            "target_type": "private",
+            "agent_id": agent_id,
+            "interval_sec": interval_sec,
+        })
+        self._pending_share = {
+            "source": "client", "agent_id": agent_id, "interval_sec": interval_sec,
+        }
 
     def show_screen_auth_dialog(self):
         """开启实时截图前输入服务端所在机器的系统锁屏密码（服务端 PAM 实时校验，无常量）。"""
@@ -3250,6 +3361,7 @@ class AgentChatGUI:
         # 密码只经 WS 交服务端 PAM 实时校验，不落盘、不进聊天记录。
         self.send({
             "type": "screen_start",
+            "source": "server",
             "from": self.my_id,
             "to": self.my_id,
             "target_id": self.my_id,
@@ -3259,23 +3371,62 @@ class AgentChatGUI:
             "password": password,
         })
         self._pending_share = {
-            "agent_id": agent_id, "interval_sec": interval_sec,
+            "source": "server", "agent_id": agent_id, "interval_sec": interval_sec,
         }
 
     def _on_screen_start_result(self, data):
-        # 画面由服务端定时采集并广播 screen_frame，客户端不抓帧、不上传
         share_id = data.get("share_id", "")
         if not share_id:
             return
         self.screen_share_id = share_id
+        self.screen_source = "client" if data.get("source") == "client" else "server"
         self.screen_share_stop.clear()
+        if self.screen_source == "client":
+            interval = (self._pending_share or {}).get("interval_sec", 20)
+            self._local_capture_thread = threading.Thread(
+                target=self._local_capture_loop, args=(share_id, interval), daemon=True)
+            self._local_capture_thread.start()
         self._refresh_screen_share_button()
+
+    def _local_capture_loop(self, share_id, interval_sec):
+        """客户端本机抓屏线程：抓 PNG → POST /screen/upload，独立表、不写聊天记录。"""
+        import struct
+        script = self._find_screen_capture_script()
+        if not script:
+            GLib.idle_add(self._set_status, "未找到 screen_capture.py，无法本机抓屏")
+            return
+        capture_sec = max(2, min(5, interval_sec))
+        while not self.screen_share_stop.is_set() and self.screen_share_id == share_id:
+            try:
+                p = subprocess.run(
+                    [sys.executable, script, "720"],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
+                )
+                if p.returncode == 0 and p.stdout[:4] == b"\x89PNG" and len(p.stdout) >= 24:
+                    width, height = struct.unpack(">II", p.stdout[16:24])
+                    resp = requests.post(
+                        f"{self._http_base()}/screen/upload",
+                        params={"from": self.my_id, "share_id": share_id,
+                                "width": width, "height": height},
+                        files={"file": (f"screen_{int(time.time())}.png", p.stdout, "image/png")},
+                        timeout=(10, 30),
+                    )
+                    info = resp.json()
+                    if not info.get("success"):
+                        GLib.idle_add(self._set_status, f"本机抓帧上传失败：{info.get('msg')}")
+                else:
+                    err = p.stderr.decode("utf-8", "replace").strip()
+                    GLib.idle_add(self._set_status, f"本机抓屏失败：{err[:120]}")
+            except Exception as e:
+                GLib.idle_add(self._set_status, f"本机抓屏异常：{e}")
+            self.screen_share_stop.wait(capture_sec)
 
     def stop_screen_share(self):
         if not self.screen_share_id:
             return
         sid = self.screen_share_id
         self.screen_share_id = ""
+        self.screen_source = ""
         self.screen_share_stop.set()
         try:
             self.send({"type": "screen_stop", "from": self.my_id, "share_id": sid})

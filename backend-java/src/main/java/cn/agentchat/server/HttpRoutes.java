@@ -51,7 +51,7 @@ public final class HttpRoutes extends Handler.Abstract {
         }
         if ("/screen/upload".equals(path)) {
             response.getHeaders().put(HttpHeader.CONTENT_TYPE, "application/json; charset=utf-8");
-            return json(response, callback, uploadError("屏幕画面由服务端本机采集，客户端不上传帧"));
+            return handleScreenUpload(request, response, callback);
         }
         if (path.startsWith("/file/") && ("GET".equals(method) || "HEAD".equals(method))) {
             return fileDownload(request, path.substring("/file/".length()), response, callback);
@@ -173,6 +173,9 @@ public final class HttpRoutes extends Handler.Abstract {
         if (!session.ownerId.equals(uploader)) {
             return json(response, callback, uploadError("仅共享发起者可上传截图"));
         }
+        if (!"client".equals(session.source)) {
+            return json(response, callback, uploadError("该会话画面由服务端本机采集，不接受客户端上传"));
+        }
         String widthStr = queryParam(request.getHttpURI().getQuery(), "width");
         String heightStr = queryParam(request.getHttpURI().getQuery(), "height");
         int width = parseIntClamped(widthStr, 0, 0, 4096);
@@ -223,6 +226,7 @@ public final class HttpRoutes extends Handler.Abstract {
 
             ScreenShareHandler.Frame frame = new ScreenShareHandler.Frame();
             frame.shareId = shareId;
+            frame.source = "client";
             frame.ownerId = session.ownerId;
             frame.targetId = session.targetId;
             frame.targetType = session.targetType;

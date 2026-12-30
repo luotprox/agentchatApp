@@ -16,8 +16,9 @@
 #   8. SHA256SUMS                                     全部发行物校验和
 #
 # 说明：所有子脚本统一读取 AGENTCHAT_RELEASE_VERSION；
-#      服务端包含 scripts/screen_auth.py（PAM 口令校验 + 本机画面采集），客户端不抓屏，
-#      服务端包含实时截图独立表、30 天清理与 Agent 周期查看指令。
+#      双通道实时截图（独立 screen_frames 表 + 30 天清理 + Agent 周期查看分析）：
+#      source=server 由服务端 scripts/screen_auth.py 采集服务端所在机器画面（PAM 口令校验）；
+#      source=client 由客户端自己抓屏上传（桌面 screen_capture.py / Android MediaProjection）。
 # ============================================================
 set -euo pipefail
 

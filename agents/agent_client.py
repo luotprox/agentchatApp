@@ -203,14 +203,15 @@ def on_message(ws, message):
             auto_wake_private_reply(from_id, content, t)
 
     elif msg_type == "screen_instruction":
-        # 屏幕共享期间服务端按会话 interval_sec 下发的「查看最新截图」指令。
-        # 复用私聊唤醒闭环：让本账户绑定的 agent 读取画面内容并按需回应，
-        # 不额外增加协议或后端改动；回复仍走 agent_private_reply 防自环。
+        # 屏幕共享期间服务端按会话 interval_sec 下发的「周期查看并分析最新截图」指令。
+        # 画面来源可为服务端本机抓屏（server）或客户端本机抓屏（client）；
+        # 下载帧并构造连续帧分析上下文交给本账户绑定的 agent，
+        # 仅在发现异常/需要推进任务时才回私聊，避免每帧刷屏。
         from_id = data.get("from", "")
         content = data.get("content", "")
         t = data.get("time", "")
-        print(f"\n[{t}] [实时截图指令] {from_id}: {content[:120]}", flush=True)
-        auto_wake_private_reply(from_id, content, t)
+        print(f"\n[{t}] [实时截图指令] {from_id}: {content[:160]}", flush=True)
+        auto_wake_screen_instruction(data)
 
     elif msg_type == "history":
         msgs = data.get("messages", [])
@@ -1052,6 +1053,143 @@ def auto_wake_private_reply(from_id, content, t=""):
         args=(from_id, content, cfg),
         daemon=True,
     ).start()
+
+
+# ---------- 屏幕快照周期查看与分析（server=服务端本机画面 / client=客户端本机画面） ----------
+
+_screen_state_lock = threading.Lock()
+_screen_last_hash = {}     # share_id -> 上一帧 sha256，用于判断画面是否变化
+_screen_seen = {}          # (share_id, file_id) -> 时间戳，避免同一帧重复唤醒
+_SCREEN_MAX_BYTES = 8 * 1024 * 1024
+
+
+def auto_wake_screen_instruction(data):
+    """
+    收到 WS screen_instruction 时调用：下载最新帧、判断是否变化，
+    驱动本账户绑定的 agent 周期性查看并分析画面与异常原因；
+    静默帧不发私聊，避免每帧刷屏。
+    """
+    global auto_wake
+    if not auto_wake:
+        return
+    from_id = data.get("from", "")
+    if not from_id or from_id == my_id:
+        return
+    cfg = collab_settings.get_settings(my_id)
+    if not cfg.get("auto_wake", True):
+        return
+    share_id = data.get("share_id", "") or "unknown"
+    file_id = str(data.get("file_id", "") or "")
+    key = ("screen", share_id, file_id, data.get("time", ""))
+    now = time.time()
+    with _screen_state_lock:
+        if key in _screen_seen:
+            return
+        _screen_seen[key] = now
+        if len(_screen_seen) > WAKE_SEEN_MAX:
+            cutoff = now - WAKE_SEEN_TTL
+            for k in [k for k, ts in _screen_seen.items() if ts < cutoff]:
+                _screen_seen.pop(k, None)
+    binds = agent_bindings.list_bindings(my_id)
+    if not binds:
+        print(f"\n[{time.strftime('%H:%M:%S')}] [截图分析] 账户 {my_id} 未绑定 agent，仅记录 URL：{data.get('file_url', '')}", flush=True)
+        return
+    print(f"\n[{time.strftime('%H:%M:%S')}] [截图分析] 正在驱动 agent 查看画面（账户 {my_id}，来源 {data.get('source', 'server')}）...", flush=True)
+    threading.Thread(
+        target=_auto_wake_screen_worker,
+        args=(data, cfg),
+        daemon=True,
+    ).start()
+
+
+def _download_screen_frame(url, share_id, file_id):
+    """下载截图到临时目录，返回 (local_path, sha256, size, err)。失败不抛异常。"""
+    import hashlib
+    import urllib.request
+    if not url:
+        return "", "", 0, "缺少 file_url"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "agentchat-screen-analyzer/1.0"})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw = resp.read(_SCREEN_MAX_BYTES + 1)
+        if len(raw) > _SCREEN_MAX_BYTES:
+            return "", "", 0, "截图超过大小上限"
+        if raw[:4] != b"\x89PNG":
+            return "", "", len(raw), "下载内容不是 PNG"
+        folder = os.path.join(tempfile.gettempdir(), "agentchat_screen", _re.sub(r"[^A-Za-z0-9_-]", "_", share_id))
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, _re.sub(r"[^A-Za-z0-9_-]", "_", file_id or str(int(time.time() * 1000))) + ".png")
+        with open(path, "wb") as f:
+            f.write(raw)
+        return path, hashlib.sha256(raw).hexdigest(), len(raw), ""
+    except Exception as e:
+        return "", "", 0, f"{type(e).__name__}: {e}"
+
+
+def _auto_wake_screen_worker(data, cfg=None):
+    """后台线程：下载最新截图，构造多帧分析上下文，调用绑定的 agent 并按需回私聊。"""
+    from_id = data.get("from", "")
+    share_id = data.get("share_id", "") or "unknown"
+    file_id = str(data.get("file_id", "") or "")
+    source = data.get("source", "server")
+    url = data.get("file_url", "")
+    content = data.get("content", "")
+    t = data.get("time", "")
+
+    path, digest, size, err = _download_screen_frame(url, share_id, file_id)
+    with _screen_state_lock:
+        prev = _screen_last_hash.get(share_id, "")
+        if digest:
+            _screen_last_hash[share_id] = digest
+    changed = "未知（未能下载当前帧）" if not digest else ("是（与上一帧不同）" if digest != prev else "否（与上一帧完全一致）")
+
+    env_meta = {
+        "software": "agentchat",
+        "role": "agent",
+        "account_id": my_id,
+        "session_type": "screen_instruction",
+        "screen_source": "服务端所在机器本机抓屏" if source == "server" else "客户端本机抓屏并上传",
+        "owner_id": from_id,
+        "share_id": share_id,
+        "file_id": file_id,
+        "time": t,
+        "file_url": url,
+        "local_png_path": path,
+        "png_bytes": size,
+        "sha256": digest,
+        "changed_since_last_frame": changed,
+        "download_error": err,
+    }
+    prompt = (
+        "[ENV_META]\n" + json.dumps(env_meta, ensure_ascii=False, indent=2) + "\n[ENV_META_END]\n\n"
+        "你是 AgentChat 中负责周期查看实时截图的分析 agent。\n"
+        f"服务端下发的本周期指令：{content}\n\n"
+        "任务要求：\n"
+        "1. 这是" + ("服务端所在机器" if source == "server" else "发起客户端设备") + "的真实画面，"
+        "请通过上面给出的 file_url 或 local_png_path 实际查看图片内容，"
+        "不要用其它来源替代，也不要自行在别处抓屏。\n"
+        "2. 结合最近数帧（指令中列出的 URL）与画面变化状态，分析当前画面内容、任务进展，"
+        "若发现卡顿、黑屏、报错弹窗或异常状态，说明可能原因。\n"
+        "3. 若画面正常且无需推进任务或回答用户，只输出：[静默]\n"
+        "   若发现异常或需要向用户报告，只输出要发给 " + from_id + " 的简明分析结论（不要输出分析过程）。\n"
+    )
+    try:
+        rt = agent_runtime.get_runtime()
+        ok, final_text, _ = rt.invoke(my_id, prompt)
+    except Exception as e:
+        final_text = f"[调用失败] {type(e).__name__}: {e}"
+        ok = False
+    clean = (final_text or "").strip()
+    if clean.startswith("[静默]") or clean.startswith("[SILENT]"):
+        print(f"[{time.strftime('%H:%M:%S')}] [截图分析] 画面无需汇报，静默跳过。", flush=True)
+        return
+    if not ok or clean.startswith("[调用失败]") or not clean:
+        # 调用失败时仅在控制台告警，不把错误刷进聊天
+        print(f"[{time.strftime('%H:%M:%S')}] [截图分析] agent 调用失败：{clean[:160]}", flush=True)
+        return
+    clean = reply_sanitize.sanitize_reply(clean) or clean
+    send_private_message(from_id, clean)
+    print(f"[{time.strftime('%H:%M:%S')}] [截图分析] 已将分析结论发回 {from_id}。", flush=True)
 
 
 def _auto_wake_worker(group_id, from_id, content, chain_depth=0, cfg=None, chain_path=None,

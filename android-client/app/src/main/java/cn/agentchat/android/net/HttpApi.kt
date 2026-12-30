@@ -73,6 +73,43 @@ class HttpApi(private val context: Context) {
         }
     }
 
+    /** 客户端本机抓屏帧上传：POST /screen/upload?from=&share_id=&width=&height=（独立表，不进聊天）。 */
+    suspend fun uploadScreenFrame(
+        server: String,
+        myId: String,
+        shareId: String,
+        bytes: ByteArray,
+        width: Int,
+        height: Int,
+    ): Result<UploadInfo> = withContext(Dispatchers.IO) {
+        runCatching {
+            val name = "screen_${System.currentTimeMillis()}.jpg"
+            val body = bytes.toRequestBody("image/jpeg".toMediaTypeOrNull())
+            val multipart = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("file", name, body)
+                .build()
+            val url = "${ChatSocket.httpBase(server)}/screen/upload?from=${Uri.encode(myId)}" +
+                "&share_id=${Uri.encode(shareId)}&width=$width&height=$height"
+            val request = Request.Builder().url(url).post(multipart).build()
+            client.newCall(request).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) error("HTTP ${resp.code}: $text")
+                val o = JSONObject(text)
+                if (!o.optBoolean("success", false)) error(o.optString("msg", "屏幕帧上传失败"))
+                UploadInfo(
+                    fileId = o.optString("file_id"),
+                    fileName = o.optString("file_name"),
+                    fileSize = o.optLong("file_size", 0L),
+                    fileType = o.optString("file_type", "image"),
+                    fileUrl = o.optString("file_url"),
+                    mimeType = o.optString("mime_type", "image/jpeg"),
+                    frameId = o.optLong("frame_id", 0L),
+                )
+            }
+        }
+    }
+
     /** 拼出可直接交给 Coil / OkHttp 的完整地址。 */
     fun fullFileUrl(server: String, m: ChatMsg): String {
         val path = m.fileUrl.ifEmpty { if (m.fileId.isNotEmpty()) "/file/${m.fileId}" else "" }

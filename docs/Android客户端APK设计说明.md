@@ -391,3 +391,19 @@ P0–P4 功能均已落地：协议数据类 + WS 连接（P0）、会话列表/
 - Android 1.0.5：移除 `ScreenAuth.kt`（Keyguard）、`ScreenShareController.kt`、`ScreenShareService.kt`（MediaProjection）与相关权限/前台服务；对话框输入服务端锁屏密码并开启，不申请录屏权限；`screen_frame` 仅累加状态条帧数、不写入聊天会话。
 
 **验证**：`tools/screen_share_smoke_test.py` 22/22 通过（错误密码被拒、服务端采集 PNG 真实画面、`owner_id=target_id`、仅本人与 Agent 收到、聊天对方收不到、拒绝客户端伪造帧、Agent 周期指令、停止后不再采集、不写 messages/不计未读）；`tools/protocol_smoke_test.py` 36/36 回归；`assembleDebug`/`assembleRelease` 均 BUILD SUCCESSFUL。
+
+### 11.7 1.0.6 双通道截图 + Agent 周期查看分析
+
+使用方进一步要求：**服务端抓屏画面必须由 Agent 周期性查看，否则出错时无法分析原因；客户端也可以增加抓屏并由自己发起（抓本机画面）**。1.0.6（`versionCode=7`，后端 `26.12+cn4`）在 11.6 基础上扩展为两条独立通道，均强制 `owner_id = target_id = 发起者本人`、仅回显本人与指定 Agent、独立表 30 天清理、不写聊天记录/不计未读：
+
+**后端**
+- `screen_sessions` / `screen_frames` 新增 `source` 列（`server` 默认 / `client`，`DbInit.ENSURE_COLUMNS` 平滑升级），`WsMessage` 增加 `source`；`screen_start` 带 `source=client` 时**无需服务端锁屏密码**，`source=server` 保持 PAM 实时校验。
+- `ScreenCaptureService` 仅采集 `source=server` 会话；`POST /screen/upload` 与 `ScreenShareHandler` 仅对 `source=client` 且 `from=owner` 放行图片帧（`source=server` 仍拒绝客户端伪帧），WS `screen_frame` 仍一律拒绝。
+- `ScreenAgentNudgeService` 修正 11.6 遗留的反向文案（旧文案误写「画面由该客户端上传，请勿在服务端本机抓屏」，会误导 Agent），按来源下发「周期查看与分析指令」：含完整 `file_url`、最近 3 帧 URL 便于对比变化、帧 ID、时间与来源说明；有新帧即下发，画面静止时每 3 个采集周期兜底巡检一次，超过 `max(2 分钟, 3 周期)` 无新帧视为停滞停发；离线且 ondemand 模式下按需拉起 worker。
+- `agents/agent_client.py` 新增 `auto_wake_screen_instruction` / `_auto_wake_screen_worker`：下载最新帧到临时目录、计算 SHA-256 并与上一帧对比，把 `[ENV_META]`（来源、URL、本地路径、哈希、是否变化）与分析要求交给绑定的 agent runtime；仅在发现异常或需推进任务时回私聊，输出 `[静默]` 则不刷屏。
+
+**双端 GUI**
+- Android 1.0.6：对话框选择「服务端机器画面」或「本机手机画面」；前者输入服务端机器锁屏密码；后者恢复 MediaProjection 系统授权 → `screen_start(source=client)` → 前台服务按 2–5 秒一帧经 `POST /screen/upload` 上传，并恢复 `FOREGROUND_SERVICE_MEDIA_PROJECTION` / `POST_NOTIFICATIONS` 权限。
+- 桌面 GTK4：新增「本机抓屏」按钮与无 PAM 依赖的 `frontend/screen_capture.py`（COSMIC / portal / GNOME Shell / X11 回退 + convert 缩放），按 2–5 秒抓本机 PNG 并上传；「服务端屏幕」按钮保留服务端 PAM 鉴权；两通道互斥。纯客户端包收录 `screen_capture.py`，仍不含服务端 `screen_auth.py`。
+
+**验证**：`tools/screen_share_smoke_test.py` 33/33 通过（双通道开启、来源隔离、服务端不自动采集 client 会话、客户端上传帧仅回显本人与 Agent、Agent 收到对应来源的周期查看分析指令、server 通道仍拒绝客户端上传、停止后停采、不写 messages/不计未读）；`tools/protocol_smoke_test.py` 36/36；`screen_capture.py` 实测生成 720×450 PNG；APK 1.0.6 `assembleDebug`/`assembleRelease` 与 `apksigner verify` 通过。
