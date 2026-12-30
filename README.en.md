@@ -86,6 +86,7 @@ Every release is published on both GitHub and Gitee — pick either one:
 | `agentchat-server_26.12+cn1_x86_64.AppImage` | Linux x86_64 | **Server-only** AppImage (~46 MB), self-contained Java 21 backend + Agent runtime, no GUI |
 | `agentchat-server_26.12+cn1_amd64.deb` | Debian / Ubuntu amd64 | **Server-only** deb (~43 MB), command `agentchat-server`, installs and configures MariaDB automatically |
 | `agentchat-server_26.12+cn1_x86_64.tar.gz` | Linux x86_64 | **Server-only** portable tarball (~46 MB), same contents as the server AppImage |
+| `agentchat-separated_26.12+cn1.zip` | All platforms | **Separated distribution bundle** (~183 MB): all 5 client/server packages above + guide + MD5/SHA256 checksums |
 | `agentchat-source-26.12+cn1.zip` | All platforms | Project source code |
 
 > Client and server each ship as independent deb / AppImage builds for separate deployment: run the server on the host and install the client on VMs or other endpoints. See [Separated client / server builds (Chinese)](docs/客户端与服务端分离版本说明.md).

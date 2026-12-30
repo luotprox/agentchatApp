@@ -86,6 +86,7 @@ GTK4 前端 / 无GUI客户端 / Agent 守护
 | `agentchat-server_26.12+cn1_x86_64.AppImage` | Linux x86_64 | **纯服务端**（~46 MB），Java 21 自包含后端 + Agent 运行时，无 GUI |
 | `agentchat-server_26.12+cn1_amd64.deb` | Debian / Ubuntu amd64 | **纯服务端**安装包（~43 MB），命令 `agentchat-server`，自动安装并配置 MariaDB |
 | `agentchat-server_26.12+cn1_x86_64.tar.gz` | Linux x86_64 | **纯服务端**绿色包（~46 MB），内容与服务端 AppImage 一致 |
+| `agentchat-separated_26.12+cn1.zip` | 全平台 | **分离版整包分发**（~183 MB），含上面 5 个客户端/服务端包 + 说明 + MD5/SHA256 校验和 |
 | `agentchat-source-26.12+cn1.zip` | 全平台 | 项目源码 |
 
 > 客户端与服务端各有独立的 deb / AppImage，可分开部署：服务端跑在宿主机，客户端装在虚拟机或任意终端。详见 [客户端与服务端分离版本说明](docs/客户端与服务端分离版本说明.md)。
