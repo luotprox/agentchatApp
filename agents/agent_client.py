@@ -950,6 +950,15 @@ def _auto_wake_private_worker(peer_id, content, cfg=None):
             "command": "!discover",
             "desc": "发送 !discover 可查询本地环境中可用的命令、脚本和 MCP 服务器列表"
         },
+        "command_protocol": {
+            "format": "[EXEC:命令]",
+            "desc": "请求客户端执行本地命令。支持 /joingroup <群ID>、/groupmsg <群ID> <内容>、/to <账户ID> <内容>、/addfriend <账户ID> 等。执行结果会以纯文本返回给你。",
+            "examples": [
+                "[EXEC:/joingroup project]",
+                "[EXEC:/to alice 你好]",
+                "[EXEC:/groupmsg project 我已加入]"
+            ]
+        },
     }
     # 第四层：注入协作状态
     _inject_collab_state_into_env(env_meta_private, f"private:{my_id}:{peer_id}")
@@ -1237,6 +1246,15 @@ def _auto_wake_worker(group_id, from_id, content, chain_depth=0, cfg=None, chain
         "discovery": {
             "command": "!discover",
             "desc": "发送 !discover 可查询本地环境中可用的命令、脚本和 MCP 服务器列表"
+        },
+        "command_protocol": {
+            "format": "[EXEC:命令]",
+            "desc": "请求客户端执行本地命令。支持 /joingroup <群ID>、/groupmsg <群ID> <内容>、/to <账户ID> <内容>、/addfriend <账户ID> 等。执行结果会以纯文本返回给你。",
+            "examples": [
+                "[EXEC:/joingroup project]",
+                "[EXEC:/to alice 你好]",
+                "[EXEC:/groupmsg project 我已加入]"
+            ]
         },
     }
     # 第四层：注入协作状态
@@ -1896,6 +1914,68 @@ def discover_local_tools():
     return result
 
 
+def _parse_exec_commands(text):
+    """解析文本中的 [EXEC:命令] 标记，返回命令列表。"""
+    import re as _re
+    if not text:
+        return []
+    pattern = _re.compile(r"\[EXEC:([^\]]+)\]", _re.DOTALL)
+    return [m.group(1).strip() for m in pattern.finditer(text)]
+
+
+def _strip_exec_commands(text):
+    """移除文本中的 [EXEC:命令] 标记，返回清洗后的文本。"""
+    import re as _re
+    if not text:
+        return text
+    return _re.sub(r"\[EXEC:[^\]]+\]", "", text)
+
+
+def _execute_local_command(cmd):
+    """执行本地命令协议。支持 /joingroup、/groupmsg、/to、/addfriend 等。
+
+    返回 (ok, result_text)。
+    """
+    cmd = cmd.strip()
+    if not cmd:
+        return False, "命令为空"
+
+    if cmd.startswith("/joingroup ") or cmd.startswith("/join-group "):
+        prefix = "/joingroup " if cmd.startswith("/joingroup ") else "/join-group "
+        group_id = cmd[len(prefix):].strip()
+        if not group_id:
+            return False, "缺少群组ID"
+        send_join_group(group_id)
+        return True, f"已发送加入群组 {group_id} 请求"
+
+    if cmd.startswith("/groupmsg "):
+        rest = cmd[len("/groupmsg "):].strip()
+        parts = rest.split(None, 1)
+        if len(parts) < 2:
+            return False, "缺少群组ID或消息内容"
+        group_id, content = parts[0], parts[1]
+        send_group_message(group_id, content, mentions=[], msg_type=None)
+        return True, f"已向群组 {group_id} 发送消息"
+
+    if cmd.startswith("/to "):
+        rest = cmd[len("/to "):].strip()
+        parts = rest.split(None, 1)
+        if len(parts) < 2:
+            return False, "缺少账户ID或消息内容"
+        peer_id, content = parts[0], parts[1]
+        send_private_message(peer_id, content)
+        return True, f"已向 {peer_id} 发送私聊消息"
+
+    if cmd.startswith("/addfriend ") or cmd.startswith("/addfriend "):
+        rest = cmd[len("/addfriend "):].strip() if cmd.startswith("/addfriend ") else cmd[len("/addfriend "):].strip()
+        if not rest:
+            return False, "缺少账户ID"
+        send_add_friend(rest)
+        return True, f"已向 {rest} 发送好友申请"
+
+    return False, f"不支持的命令：{cmd}"
+
+
 def run_tool_loop(initial_prompt, invoke_fn, session_type, target_id="", session_key=""):
     """
     多轮工具调用闭环。
@@ -1937,6 +2017,32 @@ def run_tool_loop(initial_prompt, invoke_fn, session_type, target_id="", session
         if state_updates:
             _persist_collab_state_updates(session_key, state_updates)
 
+
+        # 第五层：命令执行协议 [EXEC:命令]
+        # agent 可请求客户端执行 /joingroup、/groupmsg、/to、/addfriend 等本地命令，
+        # 执行结果喂回 agent 继续决策
+        exec_results = _parse_exec_commands(reply_without_state)
+        if exec_results:
+            # 先移除 [EXEC:...] 标记，剩余文本作为正文
+            clean_text = _strip_exec_commands(reply_without_state)
+            if clean_text.strip():
+                final_text = clean_text.strip()
+            # 执行所有命令并收集结果
+            for cmd in exec_results:
+                ok, result = _execute_local_command(cmd)
+                exec_results_text = f"【命令执行结果】{cmd}: {'成功' if ok else '失败'} - {result}"
+                if final_text:
+                    final_text += "\n\n" + exec_results_text
+                else:
+                    final_text = exec_results_text
+            # 把命令执行结果喂回 agent，让它继续决策
+            result_prompt = ("【命令执行结果\n" + final_text + "\n\n请继续决策，若任务完成请给出最终结论。")
+            current_prompt = (
+                result_prompt
+                + "\n\n请继续决策，若任务完成请给出最终结论，无需再调用已成功执行的工具。"
+            )
+            # 继续下一轮，让 agent 看到执行结果
+            continue
         # 解析工具调用（在剥离 COLLAB_STATE_SET 块后）
         tool_calls, remaining_text = parse_tool_calls(reply_without_state)
         if remaining_text.strip():
