@@ -375,6 +375,7 @@ class _AcpSession:
             return False, f"ACP 写入失败：{e}"
 
         texts = []
+        thought_texts = []  # 思考类文本：opencode 等 agent 把正式回复发为 thought 类型时作为回退
         self._last_texts = texts
         wait = timeout if (timeout is not None and timeout > 0) else self.timeout
         deadline = __import__("time").time() + wait
@@ -393,12 +394,20 @@ class _AcpSession:
                 return False, f"ACP 进程已失效：{msg.get('__acp_dead__')}"
             if msg.get("method") == "session/update":
                 t = _extract_acp_text(msg.get("params", {}))
-                if t:
+                if t is None:
+                    # 思考类文本：暂存，作为回退
+                    thought_texts.append(t if isinstance(t, str) else "")
+                elif t:
+                    # 正式消息块：优先收集
                     texts.append(t)
                 continue
             if msg.get("id") == rid:
                 if "error" in msg:
                     return False, msg["error"].get("message", "ACP error")
+                # 如果没有正式回复文本，回退到思考类文本（opencode 等 agent 兼容）
+                final_texts = texts if texts else thought_texts
+                if final_texts:
+                    self._last_texts = final_texts
                 return True, msg.get("result", {})
         return False, f"ACP 请求超时：{method}（{wait}s）"
 
@@ -465,11 +474,13 @@ def ok_resp_error(ok, resp, method):
 
 
 def _extract_acp_text(params):
-    """从 session/update 通知里提取【正式回复】文本，兼容几种常见结构。
+    """从 session/update 通知里提取回复文本，兼容几种常见结构。
 
     关键：ACP 的 session/update 用 sessionUpdate 字段区分更新类型。
-      - agent_message_chunk          : 正式回复，要收集
-      - agent_thought_chunk          : 模型思考/思维链，绝不能当回复发给用户
+      - agent_message_chunk          : 正式回复，优先收集
+      - agent_thought_chunk          : 模型思考/思维链，优先级较低
+                                      某些 agent（如 opencode v1.19.6）把正式回复
+                                      全部发为 thought 类型，此时回退提取
       - agent_reasoning_chunk 等     : 同上，思考类
       - tool_call / tool_call_update : 工具调用，content 一般无 text（即便有也不收）
       - plan / available_commands…   : 非回复，不收
@@ -479,25 +490,30 @@ def _extract_acp_text(params):
     if not isinstance(update, dict):
         return ""
 
-    # 有明确类型时，只认正式消息块；思考类与其他类型一律丢弃
     kind = update.get("sessionUpdate")
-    if kind:
-        kind_l = str(kind).lower()
-        # 思考/思维链类：明确排除
-        if any(k in kind_l for k in ("thought", "reasoning", "thinking")):
-            return ""
-        # 只接受 agent_message_chunk（及个别实现的 agent_message 别名）
-        if kind not in ("agent_message_chunk", "agent_message"):
-            return ""
+    kind_l = str(kind).lower() if kind else ""
 
     content = update.get("content")
+    text = ""
     if isinstance(content, dict):
-        return content.get("text", "")
-    if isinstance(content, str):
-        return content
-    if "text" in update:
-        return update.get("text", "")
-    return ""
+        text = content.get("text", "")
+    elif isinstance(content, str):
+        text = content
+    elif "text" in update:
+        text = update.get("text", "")
+
+    # 有明确类型时，优先接受正式消息块；思考类暂存，作为回退
+    if kind:
+        if kind in ("agent_message_chunk", "agent_message"):
+            return text
+        # 思考/思维链类：不直接返回，暂存供回退使用
+        if any(k in kind_l for k in ("thought", "reasoning", "thinking")):
+            return None  # 信号：这是思考类文本，暂不作为最终回复
+        # 其他未知类型：不收
+        return ""
+
+    # 无明确类型：兼容早期 agent，直接返回
+    return text
 
 
 # ---------------- 顶层 API ----------------
