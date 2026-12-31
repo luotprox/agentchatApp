@@ -396,6 +396,26 @@ def on_message(ws, message):
         print(f"\n[{t}] [群聊] {group_id}  {from_id}: {content}")
         print("> ", end="", flush=True)
 
+        # !discover：让对方查询本地环境可用 harness，AgentChat 只负责返回扫描结果，不代执行
+        if content.strip() == "!discover":
+            tools = discover_local_tools()
+            lines = ["本地环境可用 harness 清单：\n"]
+            if tools["commands"]:
+                lines.append("📦 系统命令：")
+                lines.extend(f"  - {c['name']} ({c['path']})" for c in tools["commands"])
+                lines.append("")
+            if tools["scripts"]:
+                lines.append("📜 本地脚本：")
+                lines.extend(f"  - {s['name']} ({s['path']})" for s in tools["scripts"])
+                lines.append("")
+            if tools["mcp_servers"]:
+                lines.append("🔌 MCP 服务器：")
+                lines.extend(f"  - {m['name']}" for m in tools["mcp_servers"])
+                lines.append("")
+            lines.append("请根据以上清单，自行选择合适的 harness 执行操作，并把结果以纯文本返回给我。")
+            send_group_message(group_id, "\n".join(lines), mentions=[], msg_type=None)
+            return
+
         # 核心闭环：被 @ 时自动唤醒本账户绑定的 agent 并回帖（带链深度、跳数上限与防环路径）
         auto_wake_reply(group_id, from_id, content, mentions, t, chain_depth, chain_limit, chain_path)
 
