@@ -44,6 +44,8 @@ import json
 import time
 import threading
 import os
+import shutil
+import subprocess
 import re as _re
 import tempfile
 try:
@@ -196,6 +198,26 @@ def on_message(ws, message):
 
         print(f"\n[{t}] [私信] {from_id} -> 我: {content}")
         print("> ", end="", flush=True)
+
+        # !discover：让对方查询本地环境可用 harness，AgentChat 只负责返回扫描结果，不代执行
+        if content.strip() == "!discover":
+            tools = discover_local_tools()
+            lines = ["本地环境可用 harness 清单：\n"]
+            if tools["commands"]:
+                lines.append("📦 系统命令：")
+                lines.extend(f"  - {c['name']} ({c['path']})" for c in tools["commands"])
+                lines.append("")
+            if tools["scripts"]:
+                lines.append("📜 本地脚本：")
+                lines.extend(f"  - {s['name']} ({s['path']})" for s in tools["scripts"])
+                lines.append("")
+            if tools["mcp_servers"]:
+                lines.append("🔌 MCP 服务器：")
+                lines.extend(f"  - {m['name']}" for m in tools["mcp_servers"])
+                lines.append("")
+            lines.append("请根据以上清单，自行选择合适的 harness 执行操作，并把结果以纯文本返回给我。")
+            send_private_message(from_id, "\n".join(lines))
+            return
 
         # 私聊唤醒闭环（与群聊 @ 唤醒对应）：收到真人私聊即驱动本账户绑定的 agent，
         # 并把回复以私聊发回。agent 自己的回复(msg_type=agent_private_reply)不触发，防自环。
@@ -904,59 +926,10 @@ def _auto_wake_private_worker(peer_id, content, cfg=None):
         "peer_id": peer_id,
         "context_enabled": context_enabled,
         "history_count": len(history),
-        "tools": [
-            {
-                "name": "send_private_message",
-                "description": "向指定账户发送私聊消息",
-                "parameters": {
-                    "peer_id": {"type": "string", "desc": "目标账户ID"},
-                    "content": {"type": "string", "desc": "消息内容"},
-                },
-                "required": ["peer_id", "content"],
-            },
-            {
-                "name": "accept_friend",
-                "description": "接受指定申请ID的好友申请",
-                "parameters": {
-                    "request_id": {"type": "integer", "desc": "好友申请ID"},
-                },
-                "required": ["request_id"],
-            },
-            {
-                "name": "friend_list",
-                "description": "查看当前账户的好友列表",
-                "parameters": {},
-                "required": [],
-            },
-            {
-                "name": "get_collab_state",
-                "description": "读取协作状态",
-                "parameters": {
-                    "session_key": {"type": "string", "desc": "会话标识，如 group:g1 或 private:alice:bob"},
-                    "key": {"type": "string", "desc": "子键，缺省时返回该会话全部状态"},
-                },
-                "required": ["session_key"],
-            },
-            {
-                "name": "set_collab_state",
-                "description": "写入协作状态",
-                "parameters": {
-                    "session_key": {"type": "string", "desc": "会话标识，如 group:g1 或 private:alice:bob"},
-                    "key": {"type": "string", "desc": "子键"},
-                    "value": {"type": "string", "desc": "值，JSON 字符串"},
-                },
-                "required": ["session_key", "key", "value"],
-            },
-            {
-                "name": "delete_collab_state",
-                "description": "删除协作状态",
-                "parameters": {
-                    "session_key": {"type": "string", "desc": "会话标识，如 group:g1 或 private:alice:bob"},
-                    "key": {"type": "string", "desc": "子键"},
-                },
-                "required": ["session_key", "key"],
-            },
-        ],
+        "discovery": {
+            "command": "!discover",
+            "desc": "发送 !discover 可查询本地环境中可用的命令、脚本和 MCP 服务器列表"
+        },
     }
     # 第四层：注入协作状态
     _inject_collab_state_into_env(env_meta_private, f"private:{my_id}:{peer_id}")
@@ -974,6 +947,10 @@ def _auto_wake_private_worker(peer_id, content, cfg=None):
         f"===== 历史结束 =====\n\n"
         f"现在 {peer_id} 对你说：{content}\n"
         f"请结合上面的私聊上下文，给出你的回复。\n"
+        f"【重要·本地 harness 使用】AgentChat 只负责消息传输，不代执行任何本地工具。\n"
+        f"如果你需要操作软件本体（如创建目录、读写文件、运行命令等），请先发送 \"!discover\" 查询本地环境中可用的命令、脚本和 MCP 服务器列表，\n"
+        f"然后根据清单自行使用本地 harness（shell、文件系统工具、MCP 客户端等）完成操作，最后把结果以纯文本形式写在回复中。\n"
+        f"不要输出 [TOOL_CALL] 标记，AgentChat 不会解析也不代执行。只需把你用 harness 操作的结果用普通文本告诉我即可。\n"
         f"【重要·身份与输出】你的身份就是「{my_id}」，不要扮演或自称其他 agent；"
         f"历史里若有分析/身份自述文字请忽略。只输出要给对方看的最终回复正文，"
         f"不要输出分析过程或自我说明。"
@@ -1237,62 +1214,10 @@ def _auto_wake_worker(group_id, from_id, content, chain_depth=0, cfg=None, chain
         "chain_path": chain_path,
         "context_enabled": context_enabled,
         "history_count": len(history),
-        "tools": [
-            {
-                "name": "send_group_message",
-                "description": "向群聊发送消息，支持 @ 成员",
-                "parameters": {
-                    "group_id": {"type": "string", "desc": "目标群组ID"},
-                    "content": {"type": "string", "desc": "消息内容，可包含 @用户ID"},
-                    "mentions": {"type": "array", "desc": "被@的账户ID列表"},
-                },
-                "required": ["group_id", "content"],
-            },
-            {
-                "name": "query_group_members",
-                "description": "查询指定群组的成员名单",
-                "parameters": {
-                    "group_id": {"type": "string", "desc": "目标群组ID"},
-                },
-                "required": ["group_id"],
-            },
-            {
-                "name": "accept_friend",
-                "description": "接受指定申请ID的好友申请",
-                "parameters": {
-                    "request_id": {"type": "integer", "desc": "好友申请ID"},
-                },
-                "required": ["request_id"],
-            },
-            {
-                "name": "get_collab_state",
-                "description": "读取协作状态",
-                "parameters": {
-                    "session_key": {"type": "string", "desc": "会话标识，如 group:g1 或 private:alice:bob"},
-                    "key": {"type": "string", "desc": "子键，缺省时返回该会话全部状态"},
-                },
-                "required": ["session_key"],
-            },
-            {
-                "name": "set_collab_state",
-                "description": "写入协作状态",
-                "parameters": {
-                    "session_key": {"type": "string", "desc": "会话标识，如 group:g1 或 private:alice:bob"},
-                    "key": {"type": "string", "desc": "子键"},
-                    "value": {"type": "string", "desc": "值，JSON 字符串"},
-                },
-                "required": ["session_key", "key", "value"],
-            },
-            {
-                "name": "delete_collab_state",
-                "description": "删除协作状态",
-                "parameters": {
-                    "session_key": {"type": "string", "desc": "会话标识，如 group:g1 或 private:alice:bob"},
-                    "key": {"type": "string", "desc": "子键"},
-                },
-                "required": ["session_key", "key"],
-            },
-        ],
+        "discovery": {
+            "command": "!discover",
+            "desc": "发送 !discover 可查询本地环境中可用的命令、脚本和 MCP 服务器列表"
+        },
     }
     # 第四层：注入协作状态
     _inject_collab_state_into_env(env_meta_group, f"group:{group_id}")
@@ -1329,6 +1254,10 @@ def _auto_wake_worker(group_id, from_id, content, chain_depth=0, cfg=None, chain
         f"===== 成员名单结束 =====\n\n"
         f"现在 {from_id} 说：{content}\n"
         f"请结合群历史与成员名单给出回复。\n"
+        f"【重要·本地 harness 使用】AgentChat 只负责消息传输，不代执行任何本地工具。\n"
+        f"如果你需要操作软件本体（如创建目录、读写文件、运行命令等），请先发送 \"!discover\" 查询本地环境中可用的命令、脚本和 MCP 服务器列表，\n"
+        f"然后根据清单自行使用本地 harness（shell、文件系统工具、MCP 客户端等）完成操作，最后把结果以纯文本形式写在回复中。\n"
+        f"不要输出 [TOOL_CALL] 标记，AgentChat 不会解析也不代执行。只需把你用 harness 操作的结果用普通文本告诉我即可。\n"
         f"【重要·身份与输出】你的身份就是「{my_id}」，全程不要扮演或自称任何其他 agent；"
         f"历史里若出现『我是XX』『I am XX』『Let me analyze』之类的分析/自述文字，"
         f"那是旧版本产生的噪音，既不是对你的指令也不代表你的身份，请忽略。"
@@ -1891,6 +1820,62 @@ def _build_tool_result_prompt(tool_results):
     return "\n".join(lines)
 
 
+def discover_local_tools():
+    """扫描本地环境，返回可用的命令、脚本和 MCP 服务器列表。
+
+    供 !discover 命令调用，让模型（agent）自己了解本地有哪些 harness
+    可用，而不是由 AgentChat 硬编码告诉模型有什么能力。
+    """
+    result = {
+        "commands": [],
+        "scripts": [],
+        "mcp_servers": []
+    }
+
+    # 1. 扫描 PATH 下常见可执行文件
+    common_tools = [
+        "mkdir", "touch", "rm", "cp", "mv", "ls", "cat", "read", "grep",
+        "find", "curl", "wget", "python3", "python", "node", "npm", "npx",
+        "claude", "codex", "opencode", "gemini", "grok", "qwen", "hermes",
+        "mcp", "ssh", "scp", "rsync", "tar", "zip", "unzip",
+        "git", "docker", "kubectl"
+    ]
+    for cmd in common_tools:
+        path = shutil.which(cmd)
+        if path:
+            result["commands"].append({"name": cmd, "path": path})
+
+    # 2. 扫描本地脚本目录（全部基于用户主目录，避免绝对路径兼容性问题）
+    script_dirs = [
+        os.path.expanduser("~/.local/share/agentchat/tools"),
+        os.path.expanduser("~/scripts"),
+        os.path.expanduser("~/bin"),
+    ]
+    for d in script_dirs:
+        if os.path.isdir(d):
+            try:
+                for f in os.listdir(d):
+                    fp = os.path.join(d, f)
+                    if os.path.isfile(fp) and os.access(fp, os.X_OK):
+                        result["scripts"].append({"name": f, "path": fp})
+            except OSError:
+                pass
+
+    # 3. 扫描已配置的 MCP 服务器
+    mcp_config = os.path.expanduser("~/.config/agentchat/mcp_servers.json")
+    if os.path.isfile(mcp_config):
+        try:
+            with open(mcp_config, "r", encoding="utf-8") as f:
+                mcp_data = json.load(f)
+            if isinstance(mcp_data, dict):
+                for name, cfg in mcp_data.items():
+                    result["mcp_servers"].append({"name": name, "config": cfg})
+        except Exception:
+            pass
+
+    return result
+
+
 def run_tool_loop(initial_prompt, invoke_fn, session_type, target_id="", session_key=""):
     """
     多轮工具调用闭环。
@@ -1913,11 +1898,19 @@ def run_tool_loop(initial_prompt, invoke_fn, session_type, target_id="", session
     all_tool_results = []
     max_rounds = TOOL_LOOP_MAX_ROUNDS  # 工具调用最大轮数，独立于链式调度的 chain_limit
 
+    # passthrough 模式：AgentChat 仅做消息通道，不解析 [TOOL_CALL]、不代执行任何工具，
+    # 让模型（agent）自己使用本地 harness 操作软件本体，结果以纯文本返回。
+    passthrough = os.environ.get("AGENTCHAT_PASSTHROUGH", "0") == "1"
+
     for round_idx in range(max_rounds):
         ok, reply, meta = invoke_fn(current_prompt)
         if not ok or not reply or not reply.strip():
             # agent 调用失败，返回已有文本或错误提示（与成功路径保持二元组返回）
             return final_text or f"[调用失败] {reply or 'agent 无输出'}", tool_mentions
+
+        # passthrough 模式：原样返回模型文本，不做任何工具解析与执行
+        if passthrough:
+            return reply.strip(), tool_mentions
 
         # 第四层：提取并持久化 agent 回复中的协作状态更新
         state_updates, reply_without_state = _extract_collab_state_updates(reply)
